@@ -1,0 +1,104 @@
+from typing import List
+from sqlalchemy.orm import Session
+from sqlalchemy import func
+from app.models.user import User
+from app.models.practice import PracticeSession
+from app.models.writing import WritingResult
+from app.models.chat import Conversation, ChatMessage
+from app.schemas.progress import (
+    UserProgressDashboardResponse,
+    SpeakingStats,
+    WritingStats,
+    ChatStats,
+    RecentActivity
+)
+
+def get_user_dashboard(db: Session, user: User) -> UserProgressDashboardResponse:
+    # 1. Thống kê Luyện nói (Speaking)
+    sessions = db.query(PracticeSession).filter(PracticeSession.user_id == user.id).all()
+    total_sessions = len(sessions)
+    if total_sessions > 0:
+        avg_speaking_score = round(sum(s.overall_score for s in sessions) / total_sessions, 1)
+        valid_pitches = [s.average_pitch for s in sessions if s.average_pitch > 0]
+        avg_pitch = round(sum(valid_pitches) / len(valid_pitches), 1) if valid_pitches else 0.0
+    else:
+        avg_speaking_score = 0.0
+        avg_pitch = 0.0
+
+    speaking_stats = SpeakingStats(
+        total_sessions=total_sessions,
+        average_score=avg_speaking_score,
+        average_pitch=avg_pitch
+    )
+
+    # 2. Thống kê Bài viết (Writing)
+    essays = db.query(WritingResult).filter(WritingResult.user_id == user.id).all()
+    total_essays = len(essays)
+    if total_essays > 0:
+        avg_writing_score = round(sum(e.overall_score for e in essays) / total_essays, 1)
+        latest_band = essays[-1].estimated_band or "5.5"
+    else:
+        avg_writing_score = 0.0
+        latest_band = "N/A"
+
+    writing_stats = WritingStats(
+        total_essays=total_essays,
+        average_score=avg_writing_score,
+        estimated_band=latest_band
+    )
+
+    # 3. Thống kê Chatbot
+    conversations = db.query(Conversation).filter(Conversation.user_id == user.id).all()
+    total_convs = len(conversations)
+    if total_convs > 0:
+        avg_fluency = round(sum(c.fluency_score for c in conversations) / total_convs, 1)
+        conv_ids = [c.id for c in conversations]
+        total_msgs = db.query(ChatMessage).filter(ChatMessage.conversation_id.in_(conv_ids)).count()
+    else:
+        avg_fluency = 0.0
+        total_msgs = 0
+
+    chat_stats = ChatStats(
+        total_conversations=total_convs,
+        total_messages=total_msgs,
+        average_fluency=avg_fluency
+    )
+
+    # 4. Tập hợp hoạt động gần nhất (Timeline)
+    activities: List[RecentActivity] = []
+    
+    for s in sessions[-5:]:
+        activities.append(RecentActivity(
+            type="SPEAKING",
+            title=f"Luyện nói: '{s.target_text[:35]}...'" if len(s.target_text) > 35 else f"Luyện nói: '{s.target_text}'",
+            score=s.overall_score,
+            created_at=s.created_at
+        ))
+    for e in essays[-5:]:
+        activities.append(RecentActivity(
+            type="WRITING",
+            title=f"Chấm bài viết (Band {e.estimated_band})",
+            score=float(e.overall_score),
+            created_at=e.created_at
+        ))
+    for c in conversations[-5:]:
+        activities.append(RecentActivity(
+            type="CHAT",
+            title=f"Hội thoại: {c.scenario_title}",
+            score=c.fluency_score,
+            created_at=c.created_at
+        ))
+
+    # Sắp xếp mới nhất lên đầu
+    activities.sort(key=lambda x: x.created_at if x.created_at else 0, reverse=True)
+
+    return UserProgressDashboardResponse(
+        user_id=user.id,
+        full_name=user.full_name,
+        target_level=user.target_level.value if hasattr(user.target_level, "value") else str(user.target_level),
+        speaking=speaking_stats,
+        writing=writing_stats,
+        chat=chat_stats,
+        recent_activities=activities[:10]
+    )
+
