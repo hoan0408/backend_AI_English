@@ -1,54 +1,38 @@
-# AI English Learning Backend Core
+# AI English Learning Platform
 
-Hệ thống Backend hỗ trợ học tiếng Anh thông minh được xây dựng bằng **FastAPI**, tích hợp mô hình AI chuyển đổi giọng nói & phiên âm chuẩn (**Faster-Whisper**, **G2P-en**, **Librosa**) cùng mô hình ngôn ngữ lớn (**Google Gemini 3.6 Flash / OpenAI**) và cơ sở dữ liệu **MySQL**.
+Dự án ứng dụng học tiếng Anh thông minh tích hợp AI (Chẩn đoán phát âm giọng nói, Chấm chữa bài viết luận, Chatbot đàm thoại nhập vai).
 
----
+## Cấu trúc thư mục
 
-## 🌟 Tính Năng Chính
-
-1. **Structured Curriculum & Onboarding**:
-   - Phân cấp trình độ học viên (`Beginner`, `Intermediate`, `Advanced`).
-   - Quản lý cây bài học phân tầng: `Topics` $\rightarrow$ `Lessons` (SPEAKING/WRITING) $\rightarrow$ `Lesson Contents` (câu mẫu, phiên âm IPA, dịch nghĩa).
-   - Xác thực người dùng bằng JWT Token và mật khẩu mã hóa Bcrypt.
-
-2. **Real-time Pronunciation Diagnostic (AI)**:
-   - Nhận diện giọng nói từ file ghi âm bằng **Faster-Whisper**.
-   - Chuyển đổi ngữ âm tự động sang IPA chuẩn bằng **G2P-en**.
-   - Phân tích cao độ trung bình $F_0$ bằng **Librosa**.
-   - Chẩn đoán chi tiết từng từ: Tô màu Xanh (`CORRECT`) hoặc Đỏ (`INCORRECT`), chỉ rõ loại lỗi phát âm.
-
-3. **Writing Assessment & Grammar Correction (GEC)**:
-   - Chấm điểm bài viết 0-100 và dự đoán **IELTS Writing Band**.
-   - Bóc tách chi tiết các lỗi: Ngữ pháp, Chính tả, Viết hoa, Dấu câu kèm giải thích tiếng Việt.
-   - Gợi ý từ vựng nâng cao và phiên bản viết lại hoàn thiện tự nhiên.
-
-4. **Roleplay AI Chatbot**:
-   - Luyện tập giao tiếp đóng vai theo 4 kịch bản thực tế: Phỏng vấn xin việc, Đặt phòng khách sạn, Gọi món nhà hàng, Hội thoại bạn bè.
-   - AI Bot phản hồi nhập vai thông minh theo ngữ cảnh và tính điểm lưu loát (`fluency_score`).
-
-5. **Progress Tracking & Student Dashboard**:
-   - Thống kê toàn diện tiến độ của học viên (điểm phát âm TB, điểm viết TB, điểm fluency và timeline hoạt động).
-
----
-
-## 🚀 Cài Đặt & Khởi Chạy
-
-### 1. Cài đặt các thư viện phụ thuộc
-```bash
-pip install -r requirements.txt
+```
+ai-pronunciation-core/
+├── backend/                  # FastAPI Backend API & AI Engines
+│   ├── app/                  # Mã nguồn ứng dụng (Models, Schemas, Endpoints, Services)
+│   ├── static/               # File tĩnh (Âm thanh bài học .mp3, icons...)
+│   │   └── audio/lessons/    # 34 file giọng đọc mẫu người bản xứ
+│   ├── .env                  # Cấu hình môi trường (Database, API Keys)
+│   ├── run.py                # Script khởi chạy server FastAPI
+│   ├── demo_audio.py         # Script kiểm tra file âm thanh nhanh
+│   ├── generate_audio_lessons.py # Tự động tạo giọng đọc bản xứ từ CSDL
+│   └── requirements.txt      # Thư viện Python phụ thuộc
+│
+└── frontend/                 # Ứng dụng Giao diện người dùng (Web / Mobile)
 ```
 
-### 2. Cấu hình biến môi trường
-Tạo file `.env` từ `.env.example`:
-```bash
-cp .env.example .env
-```
-Điền các thông số kết nối Database MySQL và `GEMINI_API_KEY` (hoặc `OPENAI_API_KEY`).
+## Khởi chạy Backend
 
-### 3. Khởi chạy Server
-```bash
-python run.py
-```
-Truy cập tài liệu API tương tác trực tiếp (Swagger UI):
-👉 **http://127.0.0.1:8000/docs**
+1. Di chuyển vào thư mục `backend`:
+   ```bash
+   cd backend
+   ```
+2. Cài đặt thư viện:
+   ```bash
+   pip install -r requirements.txt
+   ```
+3. Chạy Server:
+   ```bash
+   python run.py
+   ```
+4. Truy cập tài liệu tương tác API Swagger UI:
+   👉 **http://127.0.0.1:8000/docs**
 

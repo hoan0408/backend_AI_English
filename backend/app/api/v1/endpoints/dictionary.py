@@ -1,0 +1,64 @@
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
+from app.core.database import get_db
+from app.models.user import User
+from app.schemas.dictionary import (
+    DictionaryWordResponse,
+    DictionaryWordCreate,
+    SearchHistoryResponse
+)
+from app.services import auth_service, dictionary_service
+
+router = APIRouter()
+
+@router.get("/search", response_model=List[DictionaryWordResponse], summary="Tra cứu từ điển tiếng Anh - Việt")
+def search_dictionary(
+    q: str = Query(..., min_length=1, description="Từ tiếng Anh hoặc nghĩa tiếng Việt cần tra cứu"),
+    limit: int = Query(20, ge=1, le=100),
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
+    db: Session = Depends(get_db)
+):
+    """
+    Tra cứu từ vựng theo từ tiếng Anh hoặc nghĩa tiếng Việt.
+    Nếu người dùng đã đăng nhập, tự động lưu vào lịch sử tra cứu.
+    """
+    words = dictionary_service.search_words(db, keyword=q, limit=limit)
+    
+    # Nếu tìm thấy chính xác và có user đăng nhập, ghi nhận lịch sử
+    if current_user and words:
+        dictionary_service.record_search_history(db, user_id=current_user.id, word_id=words[0].id)
+        
+    return words
+
+@router.get("/words/{word_id}", response_model=DictionaryWordResponse, summary="Xem chi tiết một từ trong từ điển")
+def get_word_detail(
+    word_id: int,
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
+    db: Session = Depends(get_db)
+):
+    word = dictionary_service.get_word_by_id(db, word_id)
+    if not word:
+        raise HTTPException(status_code=404, detail="Không tìm thấy từ trong từ điển.")
+    if current_user:
+        dictionary_service.record_search_history(db, user_id=current_user.id, word_id=word.id)
+    return word
+
+@router.post("/words", response_model=DictionaryWordResponse, status_code=status.HTTP_201_CREATED, summary="Thêm từ mới vào từ điển")
+def add_word_to_dictionary(
+    word_in: DictionaryWordCreate,
+    current_user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db)
+):
+    existing = dictionary_service.get_word_by_text(db, word_in.word)
+    if existing:
+        raise HTTPException(status_code=400, detail="Từ vựng này đã tồn tại trong từ điển.")
+    return dictionary_service.create_word(db, word_in)
+
+@router.get("/history", response_model=List[SearchHistoryResponse], summary="Xem lịch sử tra cứu của học viên")
+def get_my_search_history(
+    limit: int = Query(15, ge=1, le=50),
+    current_user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db)
+):
+    return dictionary_service.get_user_search_history(db, user_id=current_user.id, limit=limit)

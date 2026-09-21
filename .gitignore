@@ -1,25 +1,25 @@
-# Byte-compiled / optimized / DLL files
+# Python
 __pycache__/
 *.py[cod]
 *$py.class
-
-# Cực kỳ quan trọng: Không đẩy file chứa mật khẩu & API key lên Git
-.env
-
-# Virtual environments
+.venv/
 venv/
 env/
-ENV/
-.venv/
+.env
 
-# Audio test files (nếu không muốn đẩy lên)
+# Audio recordings (except lesson sample audio)
 *.wav
 *.mp3
 *.m4a
+!backend/static/audio/lessons/*.mp3
 
-# IDEs
+# Node / Frontend
+node_modules/
+dist/
+.next/
+build/
+
+# IDE
 .vscode/
 .idea/
-*.swp
-*.swo
 
