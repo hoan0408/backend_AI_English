@@ -22,13 +22,13 @@ async def analyze_pronunciation(
     audio_file: UploadFile = File(..., description="File âm thanh giọng đọc của người dùng (.wav, .mp3, .m4a)"),
     target_text: str = Form(..., description="Câu mẫu chuẩn cần đọc"),
     lesson_id: Optional[int] = Form(None, description="ID bài học (nếu có)"),
-    current_user: User = Depends(auth_service.get_current_user),
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
     db: Session = Depends(get_db)
 ):
     """
     1. Nhận file âm thanh trực tiếp từ trình duyệt/app
-    2. Sử dụng Whisper AI chuyển speech sang text
-    3. Phân tích ngữ âm từng từ (G2P IPA) & gán nhãn Xanh / Đỏ
+    2. Sử dụng Whisper AI chuyển speech sang text (chống ảo giác, VAD lọc nhiễu)
+    3. Phân tích ngữ âm từng từ (G2P IPA) & độ khớp âm vị (Xanh / Vàng / Đỏ)
     4. Đo cao độ trung bình (F0) với Librosa
     5. Lưu vào Database Aiven MySQL và trả kết quả chi tiết
     """
@@ -45,10 +45,11 @@ async def analyze_pronunciation(
         shutil.copyfileobj(audio_file.file, temp_file)
         temp_path = temp_file.name
 
+    user_id = current_user.id if current_user else 1
     try:
         analysis = pronunciation_service.analyze_and_save_pronunciation(
             db=db,
-            user_id=current_user.id,
+            user_id=user_id,
             audio_path=temp_path,
             target_text=target_text,
             lesson_id=actual_lesson_id,

@@ -75,6 +75,14 @@ class QuizBase(BaseModel):
 class QuizCreate(QuizBase):
     questions: List[QuizQuestionCreate] = []
 
+class QuizGenerateRequest(BaseModel):
+    topic: str
+    num_questions: int = 3
+    time_limit_minutes: int = 10
+    pass_score: float = 70.0
+    lesson_id: Optional[int] = None
+    topic_id: Optional[int] = None
+
 class QuizUpdate(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None

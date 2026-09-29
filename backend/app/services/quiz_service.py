@@ -1,11 +1,14 @@
 from datetime import datetime
 from typing import List, Optional
 from sqlalchemy.orm import Session
+from app.core.config import settings
 from app.models.quiz import Quiz, QuizQuestion, QuizAnswer, UserQuizAttempt, UserQuizDetail
 from app.schemas.quiz import (
     QuizCreate,
+    QuizGenerateRequest,
     QuizUpdate,
     QuizQuestionCreate,
+    QuizAnswerCreate,
     QuizSubmitRequest,
     QuizResultResponse,
     QuestionResultDetail,
@@ -258,4 +261,89 @@ def get_user_attempts(db: Session, user_id: int) -> List[QuizAttemptHistoryRespo
             completed_at=att.completed_at
         ))
     return history
+
+def generate_quiz_with_ai(db: Session, req: QuizGenerateRequest) -> Quiz:
+    """Tự động sinh đề thi trắc nghiệm và câu hỏi theo chủ đề bằng AI Gemini"""
+    if not settings.GEMINI_API_KEY or not settings.GEMINI_API_KEY.strip():
+        raise ValueError("Chưa cấu hình GEMINI_API_KEY để sử dụng tính năng tạo đề thi tự động.")
+
+    import json
+    from google import genai
+    client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
+
+    num_q = max(1, min(10, req.num_questions))
+    prompt = f"""You are an English language assessment and curriculum design expert.
+Generate an English quiz with {num_q} questions for the following topic or skill:
+Topic: "{req.topic}"
+
+Requirements:
+- Each question must be multiple-choice with exactly 4 options.
+- Exactly 1 option must have "is_correct": true, and 3 must have "is_correct": false.
+- Include a clear explanation in Vietnamese for each question explaining why the correct choice is right.
+
+Return ONLY a valid JSON object matching this schema:
+{{
+  "title": "<A concise Vietnamese quiz title e.g. Bài kiểm tra: ...>",
+  "description": "<A helpful Vietnamese description of the quiz>",
+  "questions": [
+    {{
+      "question_text": "<The question in English or Vietnamese>",
+      "explanation": "<Vietnamese explanation>",
+      "order_index": 1,
+      "answers": [
+        {{"answer_text": "<Option A>", "is_correct": false}},
+        {{"answer_text": "<Option B>", "is_correct": true}},
+        {{"answer_text": "<Option C>", "is_correct": false}},
+        {{"answer_text": "<Option D>", "is_correct": false}}
+      ]
+    }}
+  ]
+}}"""
+
+    quiz_data = None
+    for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]:
+        try:
+            res = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config={"response_mime_type": "application/json"}
+            )
+            if res and res.text:
+                quiz_data = json.loads(res.text)
+                break
+        except Exception:
+            continue
+
+    if not quiz_data:
+        raise ValueError("Không thể sinh đề thi từ AI Gemini vào lúc này. Vui lòng thử lại sau.")
+
+    questions_in = []
+    for idx, q in enumerate(quiz_data.get("questions", [])):
+        answers_in = [
+            QuizAnswerCreate(
+                answer_text=ans.get("answer_text", ""),
+                is_correct=ans.get("is_correct", False)
+            )
+            for ans in q.get("answers", [])
+        ]
+        questions_in.append(
+            QuizQuestionCreate(
+                question_text=q.get("question_text", f"Câu hỏi {idx+1}"),
+                explanation=q.get("explanation"),
+                order_index=idx + 1,
+                answers=answers_in
+            )
+        )
+
+    quiz_create = QuizCreate(
+        title=quiz_data.get("title", f"Bài kiểm tra: {req.topic}"),
+        description=quiz_data.get("description", f"Đề thi tự động cho chủ đề {req.topic}"),
+        lesson_id=req.lesson_id,
+        topic_id=req.topic_id,
+        time_limit_minutes=req.time_limit_minutes,
+        pass_score=req.pass_score,
+        questions=questions_in
+    )
+
+    return create_quiz(db, quiz_create)
 

@@ -58,29 +58,32 @@ def add_card(
 @router.get("/review", response_model=List[FlashcardResponse], summary="Lấy danh sách thẻ cần ôn tập hôm nay (Spaced Repetition)")
 def get_cards_for_review(
     deck_id: Optional[int] = Query(None, description="Lọc theo bộ thẻ cụ thể"),
-    current_user: User = Depends(auth_service.get_current_user),
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
     db: Session = Depends(get_db)
 ):
     """
     Áp dụng thuật toán Spaced Repetition (SRS Leitner Box):
     Chỉ trả về các thẻ chưa học hoặc các thẻ đã đến thời điểm cần ôn tập lại.
     """
-    return flashcard_service.get_cards_to_review(db, user_id=current_user.id, deck_id=deck_id)
+    user_id = current_user.id if current_user else 1
+    return flashcard_service.get_cards_to_review(db, user_id=user_id, deck_id=deck_id)
 
 @router.post("/cards/{card_id}/review", response_model=UserFlashcardProgressResponse, summary="Ghi nhận kết quả ôn tập một thẻ (Nhớ / Quên)")
 def submit_card_review(
     card_id: int,
     review_in: FlashcardReviewRequest,
-    current_user: User = Depends(auth_service.get_current_user),
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
     db: Session = Depends(get_db)
 ):
     """
     - Nhớ (True): Thăng cấp hộp ghi nhớ (1 -> 5), kéo dài chu kỳ ôn tập tiếp theo.
     - Quên (False): Reset về hộp 1 để học lại vào ngày mai.
     """
+    user_id = current_user.id if current_user else 1
     return flashcard_service.review_card(
         db,
-        user_id=current_user.id,
+        user_id=user_id,
         flashcard_id=card_id,
         is_remembered=review_in.is_remembered
     )
+

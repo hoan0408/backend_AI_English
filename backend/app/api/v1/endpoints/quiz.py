@@ -5,6 +5,7 @@ from app.core.database import get_db
 from app.models.user import User
 from app.schemas.quiz import (
     QuizCreate,
+    QuizGenerateRequest,
     QuizUpdate,
     QuizResponse,
     QuizDetailResponse,
@@ -38,12 +39,32 @@ def create_quiz(
     """
     return quiz_service.create_quiz(db=db, quiz_in=quiz_in)
 
-@router.get("/history/my", response_model=List[QuizAttemptHistoryResponse], summary="Lấy lịch sử các lần làm bài kiểm tra của học viên")
-def get_my_quiz_history(
-    current_user: User = Depends(auth_service.get_current_user),
+@router.post("/generate", response_model=QuizAdminDetailResponse, status_code=status.HTTP_201_CREATED, summary="Tự động tạo bài kiểm tra bằng AI Gemini")
+def generate_quiz_ai(
+    req: QuizGenerateRequest,
     db: Session = Depends(get_db)
 ):
-    return quiz_service.get_user_attempts(db, user_id=current_user.id)
+    """
+    Sử dụng AI Gemini để tự động tạo một bài kiểm tra hoàn chỉnh theo chủ đề:
+    - Tự động sinh câu hỏi trắc nghiệm kèm 4 lựa chọn
+    - Tự động gán đáp án đúng và giải thích cặn kẽ bằng tiếng Việt
+    - Lưu trực tiếp vào CSDL và trả về đề thi hoàn chỉnh
+    """
+    try:
+        return quiz_service.generate_quiz_with_ai(db=db, req=req)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Lỗi khi tạo đề thi qua AI: {str(e)}")
+
+@router.get("/history/my", response_model=List[QuizAttemptHistoryResponse], summary="Lấy lịch sử các lần làm bài kiểm tra của học viên")
+def get_my_quiz_history(
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
+    db: Session = Depends(get_db)
+):
+    user_id = current_user.id if current_user else 1
+    return quiz_service.get_user_attempts(db, user_id=user_id)
+
 
 @router.delete("/questions/{question_id}", summary="Xóa một câu hỏi cụ thể")
 def delete_question(
@@ -131,7 +152,7 @@ def add_question(
 def submit_quiz(
     quiz_id: int,
     submit_in: QuizSubmitRequest,
-    current_user: User = Depends(auth_service.get_current_user),
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
     db: Session = Depends(get_db)
 ):
     """
@@ -142,13 +163,15 @@ def submit_quiz(
     - Lưu lịch sử vào bảng user_quiz_attempts
     """
     try:
+        user_id = current_user.id if current_user else 1
         result = quiz_service.submit_quiz(
             db=db,
-            user_id=current_user.id,
+            user_id=user_id,
             quiz_id=quiz_id,
             submit_data=submit_in
         )
         return result
+
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

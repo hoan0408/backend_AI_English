@@ -159,13 +159,18 @@ Return ONLY a valid JSON object matching this schema:
   ],
   "vocabulary_suggestions": ["<suggestion 1 in Vietnamese>", "<suggestion 2 in Vietnamese>"]
 }}"""
-            response = client.models.generate_content(
-                model="gemini-3.6-flash",
-                contents=prompt,
-                config={"response_mime_type": "application/json"}
-            )
-            if response.text:
-                return json.loads(response.text)
+            response = None
+            for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]:
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config={"response_mime_type": "application/json"}
+                    )
+                    if response and response.text:
+                        return json.loads(response.text)
+                except Exception as m_err:
+                    continue
         except Exception as e:
             print(f"[Warning] Gemini Writing API failed, checking OpenAI: {e}")
 

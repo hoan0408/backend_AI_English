@@ -1,9 +1,26 @@
+import os
+import uuid
+import asyncio
 import random
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
+import edge_tts
 from app.core.config import settings
+from app.core.audio_utils import preprocess_audio
 from app.models.chat import Conversation, ChatMessage, ChatSenderEnum
-from app.schemas.chat import ScenarioItem, ChatMessageResponse, ConversationDetailResponse
+from app.schemas.chat import (
+    ScenarioItem,
+    ChatMessageResponse,
+    ConversationDetailResponse,
+    ChatVoiceTurnResponse
+)
+
+SCENARIO_VOICES: Dict[str, str] = {
+    "job_interview": "en-US-AriaNeural",       # Nữ phỏng vấn viên chuyên nghiệp
+    "hotel_checkin": "en-US-JennyNeural",      # Nữ lễ tân khách sạn
+    "restaurant_order": "en-US-GuyNeural",     # Nam bồi bàn
+    "daily_smalltalk": "en-US-ChristopherNeural" # Nam bạn thân bản xứ
+}
 
 SCENARIOS: Dict[str, ScenarioItem] = {
     "job_interview": ScenarioItem(
@@ -88,12 +105,16 @@ def generate_bot_reply(scenario: ScenarioItem, conversation_history: List[ChatMe
             
             full_prompt = f"{system_instruction}\n\nRecent Conversation:\n" + "\n".join(dialogue_lines) + f"\n\n{scenario.bot_role}:"
             
-            response = client.models.generate_content(
-                model="gemini-3.6-flash",
-                contents=full_prompt
-            )
-            if response.text and response.text.strip():
-                return response.text.strip()
+            for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]:
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=full_prompt
+                    )
+                    if response and response.text and response.text.strip():
+                        return response.text.strip()
+                except Exception as m_err:
+                    continue
         except Exception as e:
             print(f"[Warning] Chatbot Gemini API failed: {e}")
 
@@ -159,14 +180,56 @@ def generate_bot_reply(scenario: ScenarioItem, conversation_history: List[ChatMe
         ]
         return random.choice(replies)
 
+def get_chat_audio_dir() -> str:
+    """Trả về đường dẫn tuyệt đối của thư mục static/audio/chat"""
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    chat_audio_dir = os.path.join(base_dir, "static", "audio", "chat")
+    os.makedirs(chat_audio_dir, exist_ok=True)
+    return chat_audio_dir
+
+def clean_tts_text(raw_text: str) -> str:
+    """Loại bỏ markdown và dấu ngoặc kép thừa để TTS không bị lỗi parse"""
+    import re
+    cleaned = re.sub(r'[*_~`#]', '', raw_text)
+    cleaned = cleaned.strip('"\' \n\r\t')
+    return cleaned
+
+async def _save_edge_tts_file(text: str, voice: str, path: str):
+    comm = edge_tts.Communicate(text, voice)
+    await comm.save(path)
+
+def generate_bot_audio(text: str, voice: str = "en-US-JennyNeural") -> Optional[str]:
+    """Sinh file âm thanh mp3 giọng người bản xứ bằng Edge Neural TTS và trả về URL tĩnh"""
+    cleaned = clean_tts_text(text)
+    if not cleaned:
+        return None
+    try:
+        import concurrent.futures
+        chat_audio_dir = get_chat_audio_dir()
+        filename = f"bot_{uuid.uuid4().hex[:12]}.mp3"
+        filepath = os.path.join(chat_audio_dir, filename)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(asyncio.run, _save_edge_tts_file(cleaned, voice, filepath))
+            future.result(timeout=12)
+
+        if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
+            return f"/static/audio/chat/{filename}"
+        return None
+    except Exception as e:
+        print(f"[Warning] Failed to generate bot audio: {e}")
+        return None
+
 def start_conversation(db: Session, user_id: int, scenario_id: str) -> Conversation:
     scenario = get_scenario_by_id(scenario_id)
     if not scenario:
         scenario_title = "English Practice Conversation"
         starter = "Hello! Let's practice English together today."
+        voice = "en-US-JennyNeural"
     else:
         scenario_title = scenario.title
         starter = scenario.starter_message
+        voice = SCENARIO_VOICES.get(scenario_id, "en-US-JennyNeural")
 
     conversation = Conversation(
         user_id=user_id,
@@ -177,15 +240,17 @@ def start_conversation(db: Session, user_id: int, scenario_id: str) -> Conversat
     db.commit()
     db.refresh(conversation)
 
-    # Thêm tin nhắn khởi động từ Bot
+    # Thêm tin nhắn khởi động từ Bot kèm giọng nói
+    starter_audio_url = generate_bot_audio(starter, voice=voice)
     bot_msg = ChatMessage(
         conversation_id=conversation.id,
         sender=ChatSenderEnum.bot,
-        message_text=starter
+        message_text=starter,
+        audio_url=starter_audio_url
     )
     db.add(bot_msg)
     db.commit()
-    
+
     return conversation
 
 def send_chat_message(
@@ -194,7 +259,7 @@ def send_chat_message(
     user_id: int,
     message_text: str,
     audio_url: Optional[str] = None
-) -> ChatMessageResponse:
+) -> Optional[ChatMessageResponse]:
     conv = db.query(Conversation).filter(
         Conversation.id == conversation_id,
         Conversation.user_id == user_id
@@ -219,28 +284,155 @@ def send_chat_message(
 
     # Tìm kịch bản tương ứng
     matched_scenario = None
-    for s in SCENARIOS.values():
+    voice = "en-US-JennyNeural"
+    for s_id, s in SCENARIOS.items():
         if s.title == conv.scenario_title:
             matched_scenario = s
+            voice = SCENARIO_VOICES.get(s_id, "en-US-JennyNeural")
             break
     if not matched_scenario:
         matched_scenario = SCENARIOS["daily_smalltalk"]
+        voice = SCENARIO_VOICES["daily_smalltalk"]
 
     # 3. Tính điểm lưu loát và cập nhật hội thoại
     new_fluency = calculate_fluency_score(message_text, len(history))
     conv.fluency_score = round((conv.fluency_score + new_fluency) / 2, 1)
     db.commit()
 
-    # 4. Sinh câu trả lời của AI Bot
+    # 4. Sinh câu trả lời của AI Bot qua Gemini
     bot_reply_text = generate_bot_reply(matched_scenario, history, message_text)
+
+    # 5. Sinh âm thanh giọng nói của Bot
+    bot_audio_url = generate_bot_audio(bot_reply_text, voice=voice)
+
     bot_msg = ChatMessage(
         conversation_id=conv.id,
         sender=ChatSenderEnum.bot,
-        message_text=bot_reply_text
+        message_text=bot_reply_text,
+        audio_url=bot_audio_url
     )
     db.add(bot_msg)
     db.commit()
     db.refresh(bot_msg)
 
     return ChatMessageResponse.model_validate(bot_msg)
+
+def send_chat_voice_message(
+    db: Session,
+    conversation_id: int,
+    user_id: int,
+    audio_bytes: bytes,
+    original_filename: str
+) -> Optional[ChatVoiceTurnResponse]:
+    """
+    Xử lý hội thoại thoại (Voice-to-Voice):
+    1. Lưu file âm thanh người dùng
+    2. Nhận diện giọng nói sang văn bản với Whisper ASR
+    3. Sinh câu trả lời của AI Bot qua Gemini
+    4. Sinh file âm thanh giọng nói của Bot qua Edge TTS
+    5. Lưu và trả về cả 2 lượt nói (User & Bot) kèm âm thanh
+    """
+    conv = db.query(Conversation).filter(
+        Conversation.id == conversation_id,
+        Conversation.user_id == user_id
+    ).first()
+    if not conv:
+        return None
+
+    # 1. Lưu file âm thanh của người dùng
+    chat_audio_dir = get_chat_audio_dir()
+    ext = os.path.splitext(original_filename)[1] or ".wav"
+    user_filename = f"user_{uuid.uuid4().hex[:12]}{ext}"
+    user_filepath = os.path.join(chat_audio_dir, user_filename)
+
+    with open(user_filepath, "wb") as f:
+        f.write(audio_bytes)
+    user_audio_url = f"/static/audio/chat/{user_filename}"
+
+    # 2. Tiền xử lý chuẩn hóa âm thanh (16kHz mono, cắt khoảng lặng)
+    proc_filepath = preprocess_audio(user_filepath)
+
+    # 3. Nhận diện giọng nói với Whisper ASR (Tắt tự đoán, lọc nhiễu VAD)
+    try:
+        from app.services.pronunciation_service import get_whisper_model
+        model = get_whisper_model()
+        segments, info = model.transcribe(
+            proc_filepath,
+            beam_size=5,
+            language="en",
+            temperature=0.0,
+            vad_filter=True,
+            vad_parameters=dict(min_silence_duration_ms=400),
+            condition_on_previous_text=False,
+            no_speech_threshold=0.6,
+            compression_ratio_threshold=2.4
+        )
+        transcribed_text = " ".join([seg.text.strip() for seg in segments]).strip()
+    except Exception as e:
+        print(f"[Warning] Whisper transcription failed: {e}")
+        transcribed_text = ""
+    finally:
+        if proc_filepath != user_filepath and os.path.exists(proc_filepath):
+            try:
+                os.remove(proc_filepath)
+            except Exception:
+                pass
+
+    if not transcribed_text:
+        transcribed_text = "(Không nhận diện được giọng nói rõ ràng)"
+
+    # 3. Lưu tin nhắn User
+    user_msg = ChatMessage(
+        conversation_id=conv.id,
+        sender=ChatSenderEnum.user,
+        message_text=transcribed_text,
+        audio_url=user_audio_url
+    )
+    db.add(user_msg)
+    db.commit()
+    db.refresh(user_msg)
+
+    # 4. Tìm kịch bản và giọng Bot
+    history = db.query(ChatMessage).filter(
+        ChatMessage.conversation_id == conv.id
+    ).order_by(ChatMessage.created_at.asc()).all()
+
+    matched_scenario = None
+    voice = "en-US-JennyNeural"
+    for s_id, s in SCENARIOS.items():
+        if s.title == conv.scenario_title:
+            matched_scenario = s
+            voice = SCENARIO_VOICES.get(s_id, "en-US-JennyNeural")
+            break
+    if not matched_scenario:
+        matched_scenario = SCENARIOS["daily_smalltalk"]
+        voice = SCENARIO_VOICES["daily_smalltalk"]
+
+    # 5. Cập nhật điểm lưu loát
+    new_fluency = calculate_fluency_score(transcribed_text, len(history))
+    conv.fluency_score = round((conv.fluency_score + new_fluency) / 2, 1)
+    db.commit()
+
+    # 6. Sinh câu trả lời của AI Bot qua Gemini
+    bot_reply_text = generate_bot_reply(matched_scenario, history, transcribed_text)
+
+    # 7. Sinh âm thanh giọng nói của Bot qua Edge TTS
+    bot_audio_url = generate_bot_audio(bot_reply_text, voice=voice)
+
+    bot_msg = ChatMessage(
+        conversation_id=conv.id,
+        sender=ChatSenderEnum.bot,
+        message_text=bot_reply_text,
+        audio_url=bot_audio_url
+    )
+    db.add(bot_msg)
+    db.commit()
+    db.refresh(bot_msg)
+
+    return ChatVoiceTurnResponse(
+        conversation_id=conv.id,
+        user_message=ChatMessageResponse.model_validate(user_msg),
+        bot_message=ChatMessageResponse.model_validate(bot_msg),
+        fluency_score=conv.fluency_score
+    )
 

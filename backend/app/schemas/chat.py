@@ -42,3 +42,9 @@ class ConversationResponse(BaseModel):
 class ConversationDetailResponse(ConversationResponse):
     messages: List[ChatMessageResponse] = []
 
+class ChatVoiceTurnResponse(BaseModel):
+    conversation_id: int
+    user_message: ChatMessageResponse
+    bot_message: ChatMessageResponse
+    fluency_score: float
+

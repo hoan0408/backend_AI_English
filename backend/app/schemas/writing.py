@@ -3,8 +3,10 @@ from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
 
 class WritingSubmitRequest(BaseModel):
-    original_text: str
+    original_text: Optional[str] = None
+    content: Optional[str] = None  # Alias tiện dụng cho Swagger UI / Frontend
     lesson_id: Optional[int] = None
+
 
 class WritingErrorDetail(BaseModel):
     error_type: str  # Grammar, Spelling, Punctuation, Vocabulary, Style

@@ -15,21 +15,44 @@ router = APIRouter()
 @router.get("/search", response_model=List[DictionaryWordResponse], summary="Tra cứu từ điển tiếng Anh - Việt")
 def search_dictionary(
     q: str = Query(..., min_length=1, description="Từ tiếng Anh hoặc nghĩa tiếng Việt cần tra cứu"),
+    auto_ai: bool = Query(False, description="Nếu từ chưa có trong DB, tự động dùng Gemini AI phân tích và lưu từ mới"),
     limit: int = Query(20, ge=1, le=100),
     current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
     db: Session = Depends(get_db)
 ):
     """
     Tra cứu từ vựng theo từ tiếng Anh hoặc nghĩa tiếng Việt.
-    Nếu người dùng đã đăng nhập, tự động lưu vào lịch sử tra cứu.
+    Nếu bật `auto_ai=true` và từ chưa có, AI Gemini sẽ tự động định nghĩa từ và lưu vào CSDL.
     """
     words = dictionary_service.search_words(db, keyword=q, limit=limit)
-    
+
+    if not words and auto_ai:
+        ai_word = dictionary_service.ai_lookup_and_create_word(db, word=q)
+        if ai_word:
+            words = [ai_word]
+
     # Nếu tìm thấy chính xác và có user đăng nhập, ghi nhận lịch sử
     if current_user and words:
         dictionary_service.record_search_history(db, user_id=current_user.id, word_id=words[0].id)
-        
+
     return words
+
+@router.get("/ai-lookup", response_model=DictionaryWordResponse, summary="Tra từ điển thông minh bằng AI Gemini (tự động phân tích & lưu từ)")
+def ai_lookup_word(
+    word: str = Query(..., min_length=1, description="Từ tiếng Anh cần tra cứu"),
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
+    db: Session = Depends(get_db)
+):
+    """
+    Tra từ thông minh: nếu từ đã có trong CSDL sẽ trả về ngay.
+    Nếu chưa có, AI Gemini sẽ tự động tra cứu, phiên âm IPA, dịch nghĩa tiếng Việt, sinh ví dụ thực tế và lưu vào hệ thống.
+    """
+    result = dictionary_service.ai_lookup_and_create_word(db, word=word)
+    if not result:
+        raise HTTPException(status_code=404, detail="Không thể phân tích từ vựng này qua AI. Vui lòng kiểm tra lại từ khóa.")
+    if current_user:
+        dictionary_service.record_search_history(db, user_id=current_user.id, word_id=result.id)
+    return result
 
 @router.get("/words/{word_id}", response_model=DictionaryWordResponse, summary="Xem chi tiết một từ trong từ điển")
 def get_word_detail(
@@ -58,7 +81,9 @@ def add_word_to_dictionary(
 @router.get("/history", response_model=List[SearchHistoryResponse], summary="Xem lịch sử tra cứu của học viên")
 def get_my_search_history(
     limit: int = Query(15, ge=1, le=50),
-    current_user: User = Depends(auth_service.get_current_user),
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
     db: Session = Depends(get_db)
 ):
-    return dictionary_service.get_user_search_history(db, user_id=current_user.id, limit=limit)
+    user_id = current_user.id if current_user else 1
+    return dictionary_service.get_user_search_history(db, user_id=user_id, limit=limit)
+

@@ -22,6 +22,7 @@ class PronunciationAnalysisResponse(BaseModel):
     transcribed_text: str
     overall_score: float
     average_pitch: float
+    ai_feedback: Optional[str] = None
     word_analysis: List[PronunciationWordResult]
 
 class PracticeSessionResponse(BaseModel):
@@ -32,6 +33,7 @@ class PracticeSessionResponse(BaseModel):
     audio_user_url: Optional[str] = None
     overall_score: float
     average_pitch: float
+    ai_feedback: Optional[str] = None
     created_at: Optional[datetime] = None
     pronunciation_results: List[PronunciationWordResult] = []
 

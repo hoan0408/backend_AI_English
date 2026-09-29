@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
@@ -12,24 +12,26 @@ router = APIRouter()
 @router.post("/evaluate", response_model=WritingResultResponse, summary="Chấm & Sửa lỗi bài viết (GEC & IELTS)")
 def evaluate_essay(
     request: WritingSubmitRequest,
-    current_user: User = Depends(auth_service.get_current_user),
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
     db: Session = Depends(get_db)
 ):
     """
-    1. Tiếp nhận bài viết của người dùng
+    1. Tiếp nhận bài viết của người dùng (chấp nhận `original_text` hoặc `content`)
     2. Đánh giá ngữ pháp, từ vựng, chấm điểm tổng quan & band IELTS
-    3. Trả về chi tiết các lỗi, giải thích lỗi và phiên bản viết lại chuẩn
+    3. Trả về chi tiết các lỗi, giải thích lỗi bằng tiếng Việt và phiên bản viết lại chuẩn
     4. Lưu vào cơ sở dữ liệu MySQL
     """
-    if not request.original_text.strip():
+    text_to_eval = (request.original_text or request.content or "").strip()
+    if not text_to_eval:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Bài viết không được để trống."
+            detail="Bài viết không được để trống (nhập trường 'original_text' hoặc 'content')."
         )
+    user_id = current_user.id if current_user else 1
     return writing_service.analyze_and_save_writing(
         db=db,
-        user_id=current_user.id,
-        original_text=request.original_text,
+        user_id=user_id,
+        original_text=text_to_eval,
         lesson_id=request.lesson_id
     )
 

@@ -1,6 +1,8 @@
+from datetime import datetime
 from typing import List
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+
 from app.models.user import User
 from app.models.practice import PracticeSession
 from app.models.writing import WritingResult
@@ -90,7 +92,8 @@ def get_user_dashboard(db: Session, user: User) -> UserProgressDashboardResponse
         ))
 
     # Sắp xếp mới nhất lên đầu
-    activities.sort(key=lambda x: x.created_at if x.created_at else 0, reverse=True)
+    activities.sort(key=lambda x: x.created_at if x.created_at else datetime.min, reverse=True)
+
 
     return UserProgressDashboardResponse(
         user_id=user.id,

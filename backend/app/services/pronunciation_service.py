@@ -1,3 +1,4 @@
+import os
 import string
 from typing import List, Dict, Any, Optional
 import numpy as np
@@ -5,6 +6,8 @@ import librosa
 from faster_whisper import WhisperModel
 from g2p_en import G2p
 from sqlalchemy.orm import Session
+from app.core.config import settings
+from app.core.audio_utils import preprocess_audio, calculate_phoneme_similarity
 from app.models.practice import PracticeSession, PronunciationResult, PronunciationStatusEnum
 from app.schemas.pronunciation import PronunciationWordResult, PronunciationAnalysisResponse
 
@@ -61,73 +64,114 @@ def analyze_and_save_pronunciation(
 ) -> PronunciationAnalysisResponse:
     """
     Tiến hành phân tích toàn diện phát âm:
-    1. ASR với Whisper để lấy văn bản và thời gian từng từ
-    2. G2P IPA chuẩn cho từng từ mục tiêu
-    3. So sánh đối chiếu word-level (Xanh / Đỏ)
-    4. Phân tích cao độ trung bình F0 với Librosa
-    5. Lưu kết quả vào practice_sessions và pronunciation_results trong MySQL
+    1. Tiền xử lý chuẩn hóa âm thanh (16kHz mono, cắt khoảng lặng thừa, chuẩn hóa biên độ)
+    2. ASR với Whisper tối ưu: tắt đoán từ (greedy temp=0), VAD lọc nhiễu, cố định tiếng Anh
+    3. Trích xuất xác suất từ (word probability) và mốc thời gian
+    4. G2P IPA chuẩn và tính độ tương đồng âm vị (Phoneme Similarity)
+    5. Đánh giá đa mức: Đạt chuẩn (Xanh), Cần cải thiện (Vàng), Sai/Thiếu (Đỏ)
+    6. Đo cao độ F0 với Librosa
+    7. Lưu kết quả và gọi Gemini AI Coach nhận xét
     """
     model = get_whisper_model()
-    
-    # 1. Nhận diện giọng nói với Whisper
-    segments, info = model.transcribe(
-        audio_path,
-        beam_size=5,
-        word_timestamps=True,
-        condition_on_previous_text=False
-    )
-    
-    transcribed_segments = list(segments)
-    raw_user_text = " ".join([seg.text.strip() for seg in transcribed_segments])
-    
-    # Làm sạch dấu câu để so sánh chính xác
-    clean_user_text = raw_user_text.translate(str.maketrans('', '', string.punctuation)).lower()
-    clean_target_text = target_text.translate(str.maketrans('', '', string.punctuation)).lower()
-    
-    user_words = clean_user_text.split()
-    target_words = clean_target_text.split()
-    
-    # Trích xuất timestamps các từ từ Whisper nếu có
-    detected_word_timings: Dict[str, Dict[str, float]] = {}
+
+    # 1. Tiền xử lý âm thanh đầu vào
+    proc_audio_path = preprocess_audio(audio_path)
+
+    # 2. Nhận diện giọng nói với Whisper (Tắt tự đoán, lọc sạch nhiễu với VAD)
+    try:
+        segments, info = model.transcribe(
+            proc_audio_path,
+            beam_size=5,
+            language="en",
+            temperature=0.0,
+            vad_filter=True,
+            vad_parameters=dict(min_silence_duration_ms=400),
+            word_timestamps=True,
+            condition_on_previous_text=False,
+            no_speech_threshold=0.6,
+            compression_ratio_threshold=2.4
+        )
+        transcribed_segments = list(segments)
+    finally:
+        # Dọn dẹp file tạm nếu đã tạo file tiền xử lý riêng
+        if proc_audio_path != audio_path and os.path.exists(proc_audio_path):
+            try:
+                os.remove(proc_audio_path)
+            except Exception:
+                pass
+
+    raw_user_text = " ".join([seg.text.strip() for seg in transcribed_segments]).strip()
+
+    # 3. Trích xuất danh sách từ người dùng đã phát âm kèm xác suất và timestamps
+    detected_words: List[Dict[str, Any]] = []
     for seg in transcribed_segments:
         if seg.words:
             for w in seg.words:
                 cleaned_w = w.word.strip().translate(str.maketrans('', '', string.punctuation)).lower()
-                if cleaned_w and cleaned_w not in detected_word_timings:
-                    detected_word_timings[cleaned_w] = {
+                if cleaned_w:
+                    detected_words.append({
+                        "word": cleaned_w,
                         "start": round(w.start, 2),
-                        "end": round(w.end, 2)
-                    }
-    
-    # 2. Phân tích đối chiếu từng từ
+                        "end": round(w.end, 2),
+                        "prob": round(float(w.probability), 2)
+                    })
+
+    clean_target_text = target_text.translate(str.maketrans('', '', string.punctuation)).lower()
+    target_words = clean_target_text.split()
+
+    # 4. Phân tích đối chiếu từng từ theo âm vị và xác suất
     word_results: List[PronunciationWordResult] = []
-    correct_count = 0
-    
+    earned_score_points = 0.0
+
     for i, word in enumerate(target_words):
         target_ipa = word_to_ipa(word)
-        timing = detected_word_timings.get(word, {})
+        user_spoken_word = detected_words[i]["word"] if i < len(detected_words) else None
+        timing = detected_words[i] if i < len(detected_words) else {}
         start_time = timing.get("start")
         end_time = timing.get("end")
-        
-        # Bắt chính xác theo vị trí hoặc sự xuất hiện
-        if i < len(user_words) and user_words[i] == word:
-            status = PronunciationStatusEnum.CORRECT
-            color = "#22c55e" # Xanh lá
-            error_type = None
-            correct_count += 1
+        confidence = timing.get("prob", 0.0)
+
+        # Trường hợp 1: Trùng khớp chính xác từ tại vị trí i
+        if user_spoken_word == word:
             user_ipa = target_ipa
-        elif word in user_words:
-            status = PronunciationStatusEnum.CORRECT
-            color = "#22c55e"
-            error_type = None
-            correct_count += 1
-            user_ipa = target_ipa
+            if confidence >= 0.70:
+                status = PronunciationStatusEnum.CORRECT
+                color = "#22c55e" # Xanh lá
+                error_type = None
+                earned_score_points += 1.0
+            else:
+                status = PronunciationStatusEnum.WEAK
+                color = "#f59e0b" # Vàng
+                error_type = f"Phát âm chưa tự tin hoặc âm gió yếu (Độ tin cậy: {int(confidence*100)}%)"
+                earned_score_points += 0.65
+
+        # Trường hợp 2: Khác từ, tiến hành so khớp âm vị học (Phoneme Similarity)
+        elif user_spoken_word:
+            user_ipa = word_to_ipa(user_spoken_word)
+            sim = calculate_phoneme_similarity(target_ipa, user_ipa)
+
+            if sim >= 0.65:
+                status = PronunciationStatusEnum.WEAK
+                color = "#f59e0b" # Vàng
+                error_type = f"Phát âm lệch âm vị (Khớp âm: {int(sim*100)}%)"
+                earned_score_points += (sim * 0.8)
+            elif word in [dw["word"] for dw in detected_words]:
+                status = PronunciationStatusEnum.CORRECT
+                color = "#22c55e"
+                error_type = None
+                earned_score_points += 1.0
+            else:
+                status = PronunciationStatusEnum.INCORRECT
+                color = "#ef4444" # Đỏ
+                error_type = "Sai âm hoặc nhầm từ"
+
+        # Trường hợp 3: Người nói bị thiếu từ / nuốt từ
         else:
+            user_ipa = "N/A"
             status = PronunciationStatusEnum.INCORRECT
-            color = "#ef4444" # Đỏ
-            error_type = "Sai âm hoặc thiếu từ"
-            user_ipa = word_to_ipa(user_words[i]) if i < len(user_words) else "N/A"
-            
+            color = "#ef4444"
+            error_type = "Bỏ sót hoặc chưa phát âm từ này"
+
         word_results.append(PronunciationWordResult(
             word=word,
             target_ipa=target_ipa,
@@ -138,12 +182,12 @@ def analyze_and_save_pronunciation(
             start_time=start_time,
             end_time=end_time
         ))
-        
-    # 3. Tính điểm tổng quan (Overall Score: 0 -> 100)
+
+    # 5. Tính điểm tổng quan chính xác (Overall Score: 0 -> 100)
     total_target_words = len(target_words)
-    overall_score = round((correct_count / total_target_words * 100), 1) if total_target_words > 0 else 0.0
-    
-    # 4. Đo cao độ trung bình (F0) bằng Librosa
+    overall_score = round((earned_score_points / total_target_words * 100), 1) if total_target_words > 0 else 0.0
+
+    # 6. Đo cao độ trung bình (F0) bằng Librosa
     average_pitch = extract_average_pitch(audio_path)
     
     # 5. Lưu phiên thực hành vào Database MySQL
@@ -175,7 +219,17 @@ def analyze_and_save_pronunciation(
         db.add(result_record)
         
     db.commit()
-    
+
+    incorrect_words = [
+        res.word for res in word_results
+        if res.status != PronunciationStatusEnum.CORRECT
+    ]
+    ai_feedback = generate_pronunciation_coach_feedback(
+        target_text=target_text,
+        transcribed_text=raw_user_text,
+        incorrect_words=incorrect_words
+    )
+
     return PronunciationAnalysisResponse(
         session_id=session_record.id,
         user_id=user_id,
@@ -184,6 +238,49 @@ def analyze_and_save_pronunciation(
         transcribed_text=raw_user_text,
         overall_score=overall_score,
         average_pitch=average_pitch,
+        ai_feedback=ai_feedback,
         word_analysis=word_results
     )
+
+def generate_pronunciation_coach_feedback(
+    target_text: str,
+    transcribed_text: str,
+    incorrect_words: List[str]
+) -> Optional[str]:
+    """Sử dụng Google Gemini để sinh nhận xét sư phạm khẩu hình và mẹo phát âm chi tiết bằng tiếng Việt"""
+    if not settings.GEMINI_API_KEY or not settings.GEMINI_API_KEY.strip():
+        return None
+    try:
+        from google import genai
+        client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
+
+        if not incorrect_words:
+            coach_prompt = (
+                f"As an expert English pronunciation coach, provide a brief, motivating compliment and 1 tip to sound "
+                f"even more natural like a native speaker (intonation, rhythm or linking sounds) in Vietnamese (1-2 sentences).\n"
+                f"Target sentence: \"{target_text}\"\n"
+                f"The learner spoke accurately: \"{transcribed_text}\""
+            )
+        else:
+            coach_prompt = (
+                f"As an expert English pronunciation coach, provide concise, constructive feedback in Vietnamese (max 2 sentences) for a Vietnamese learner.\n"
+                f"Target sentence: \"{target_text}\"\n"
+                f"What the user spoke: \"{transcribed_text}\"\n"
+                f"Mispronounced/missing words: {incorrect_words}\n"
+                f"Explain the specific articulatory tip (e.g. ending consonants, tongue position, vowel length) in an encouraging tone."
+            )
+
+        for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]:
+            try:
+                res = client.models.generate_content(
+                    model=model_name,
+                    contents=coach_prompt
+                )
+                if res and res.text and res.text.strip():
+                    return res.text.strip()
+            except Exception:
+                continue
+    except Exception as e:
+        print(f"[Warning] Gemini Pronunciation Coach failed: {e}")
+    return None
 
