@@ -63,5 +63,7 @@ def create_lesson_content(db: Session, lesson_id: int, content_in: LessonContent
     return content
 
 def get_lesson_contents(db: Session, lesson_id: int) -> List[LessonContent]:
-    return db.query(LessonContent).filter(LessonContent.lesson_id == lesson_id).all()
+    return db.query(LessonContent).filter(
+        LessonContent.lesson_id == lesson_id
+    ).order_by(LessonContent.id.asc()).all()
 
