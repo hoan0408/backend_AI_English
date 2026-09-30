@@ -20,6 +20,13 @@ from app.schemas.pronunciation import PronunciationWordResult, PronunciationAnal
 _whisper_model: Optional[WhisperModel] = None
 _g2p_model: Optional[G2p] = None
 _gemini_coach_client = None
+_coach_executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+
+def get_coach_executor() -> concurrent.futures.ThreadPoolExecutor:
+    global _coach_executor
+    if _coach_executor is None:
+        _coach_executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+    return _coach_executor
 
 def get_whisper_model() -> WhisperModel:
     global _whisper_model
@@ -250,48 +257,56 @@ def analyze_and_save_pronunciation(
         if res.status != PronunciationStatusEnum.CORRECT
     ]
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        coach_future = executor.submit(
-            generate_pronunciation_coach_feedback,
-            target_text=target_text,
-            transcribed_text=raw_user_text,
-            incorrect_words=incorrect_words[:5]
-        )
+    # Khởi chạy Gemini AI Coach trên background thread pool mà KHÔNG chặn endpoint
+    executor = get_coach_executor()
+    coach_future = executor.submit(
+        generate_pronunciation_coach_feedback,
+        target_text=target_text,
+        transcribed_text=raw_user_text,
+        incorrect_words=incorrect_words[:5]
+    )
 
-        # Lưu Database MySQL trên luồng chính trong 1 transaction duy nhất (cascade relationship)
-        session_record = PracticeSession(
-            user_id=user_id,
-            lesson_id=lesson_id,
-            target_text=target_text,
-            audio_user_url=audio_user_url,
-            overall_score=overall_score,
-            average_pitch=average_pitch
+    # Lưu Database MySQL trên luồng chính trong 1 transaction duy nhất (cascade relationship)
+    session_record = PracticeSession(
+        user_id=user_id,
+        lesson_id=lesson_id,
+        target_text=target_text,
+        audio_user_url=audio_user_url,
+        overall_score=overall_score,
+        average_pitch=average_pitch
+    )
+    session_record.pronunciation_results = [
+        PronunciationResult(
+            word=res.word,
+            target_ipa=res.target_ipa,
+            user_ipa=res.user_ipa,
+            status=res.status,
+            error_type=res.error_type,
+            audio_native_url=res.audio_native_url,
+            start_time=res.start_time,
+            end_time=res.end_time
         )
-        session_record.pronunciation_results = [
-            PronunciationResult(
-                word=res.word,
-                target_ipa=res.target_ipa,
-                user_ipa=res.user_ipa,
-                status=res.status,
-                error_type=res.error_type,
-                audio_native_url=res.audio_native_url,
-                start_time=res.start_time,
-                end_time=res.end_time
-            )
-            for res in word_results
-        ]
-        db.add(session_record)
-        db.commit()
-        db.refresh(session_record)
+        for res in word_results
+    ]
+    db.add(session_record)
+    db.commit()
+    db.refresh(session_record)
 
-        # Thu nhận kết quả AI feedback từ luồng chạy song song
-        try:
-            ai_feedback = coach_future.result(timeout=6)
-        except Exception:
-            ai_feedback = None
+    # Thu nhận kết quả AI feedback (chờ tối đa 2.5s để đảm bảo phản hồi tức thì dưới 3s)
+    try:
+        ai_feedback = coach_future.result(timeout=2.5)
+    except Exception:
+        ai_feedback = None
+
+    if not ai_feedback or not ai_feedback.strip():
+        if not incorrect_words:
+            ai_feedback = "Bạn đã phát âm rất chuẩn xác và rõ ràng cả câu! Hãy tiếp tục duy trì phong độ nhé."
+        else:
+            missed = ", ".join([f'"{w}"' for w in incorrect_words[:3]])
+            ai_feedback = f"Bạn cần chú ý khẩu hình và âm đuôi cho các từ: {missed}. Hãy lắng nghe lại audio mẫu và thử lại nhé!"
 
     t4 = time.time()
-    print(f"[Analyze Timing] Audio: {t1-t0:.2f}s | STT: {t2-t1:.2f}s | G2P: {t3-t2:.2f}s | Parallel DB+Coach: {t4-t3:.2f}s | TOTAL: {t4-t0:.2f}s")
+    print(f"[Analyze Timing] Audio: {t1-t0:.2f}s | STT: {t2-t1:.2f}s | G2P: {t3-t2:.2f}s | DB+Coach: {t4-t3:.2f}s | TOTAL: {t4-t0:.2f}s")
 
     return PronunciationAnalysisResponse(
         session_id=session_record.id,
