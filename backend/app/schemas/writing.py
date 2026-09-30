@@ -4,9 +4,8 @@ from pydantic import BaseModel
 
 class WritingSubmitRequest(BaseModel):
     original_text: Optional[str] = None
-    content: Optional[str] = None  # Alias tiện dụng cho Swagger UI / Frontend
+    content: Optional[str] = None
     lesson_id: Optional[int] = None
-
 
 class WritingErrorDetail(BaseModel):
     error_type: str  # Grammar, Spelling, Punctuation, Vocabulary, Style
