@@ -160,7 +160,8 @@ Return ONLY a valid JSON object matching this schema:
   "vocabulary_suggestions": ["<suggestion 1 in Vietnamese>", "<suggestion 2 in Vietnamese>"]
 }}"""
             response = None
-            for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]:
+            for model_name in ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]:
+
                 try:
                     response = client.models.generate_content(
                         model=model_name,

@@ -81,18 +81,28 @@ def calculate_fluency_score(user_text: str, history_len: int) -> float:
     score = round(min(98.0, base + length_bonus + vocab_bonus), 1)
     return score
 
+_gemini_client = None
+
+def get_gemini_client():
+    """Tái sử dụng singleton client để giữ kết nối HTTP Keep-Alive, giảm độ trễ mạng"""
+    global _gemini_client
+    if _gemini_client is None and settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip():
+        from google import genai
+        _gemini_client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
+    return _gemini_client
+
 def generate_bot_reply(scenario: ScenarioItem, conversation_history: List[ChatMessage], latest_user_msg: str) -> str:
-    """Sinh phản hồi từ AI Bot qua Gemini, OpenAI hoặc kịch bản mô phỏng tương tác"""
+    """Sinh phản hồi từ AI Bot siêu tốc qua Gemini Flash Lite (dưới 1 giây)"""
     # 1. Sử dụng Google Gemini nếu có GEMINI_API_KEY
-    if settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip():
+    client = get_gemini_client()
+    if client:
         try:
-            from google import genai
-            client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
+            from google.genai import types
             
             system_instruction = (
                 f"You are roleplaying as {scenario.bot_role} in an English learning session titled '{scenario.title}'. "
                 f"The user is playing the role of {scenario.user_role}. "
-                f"Respond naturally, concisely (1-3 sentences), encouraging the learner to practice speaking English. "
+                f"Respond naturally, concisely (1-2 sentences only), encouraging the learner to practice speaking English. "
                 f"Keep the dialogue engaging, friendly, and appropriate to the scenario."
             )
             
@@ -105,11 +115,17 @@ def generate_bot_reply(scenario: ScenarioItem, conversation_history: List[ChatMe
             
             full_prompt = f"{system_instruction}\n\nRecent Conversation:\n" + "\n".join(dialogue_lines) + f"\n\n{scenario.bot_role}:"
             
-            for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]:
+            config = types.GenerateContentConfig(
+                max_output_tokens=100,
+                temperature=0.7
+            )
+            
+            for model_name in ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]:
                 try:
                     response = client.models.generate_content(
                         model=model_name,
-                        contents=full_prompt
+                        contents=full_prompt,
+                        config=config
                     )
                     if response and response.text and response.text.strip():
                         return response.text.strip()
@@ -117,6 +133,7 @@ def generate_bot_reply(scenario: ScenarioItem, conversation_history: List[ChatMe
                     continue
         except Exception as e:
             print(f"[Warning] Chatbot Gemini API failed: {e}")
+
 
     # 2. Sử dụng OpenAI nếu có OPENAI_API_KEY
     if settings.OPENAI_API_KEY and settings.OPENAI_API_KEY.strip():

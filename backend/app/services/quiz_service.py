@@ -301,7 +301,8 @@ Return ONLY a valid JSON object matching this schema:
 }}"""
 
     quiz_data = None
-    for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]:
+    for model_name in ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]:
+
         try:
             res = client.models.generate_content(
                 model=model_name,

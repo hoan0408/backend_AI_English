@@ -297,16 +297,24 @@ def generate_pronunciation_coach_feedback(
                 f"Explain the specific articulatory tip (e.g. ending consonants, tongue position, vowel length) in an encouraging tone."
             )
 
-        for model_name in ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]:
+        from google.genai import types
+        config = types.GenerateContentConfig(
+            max_output_tokens=100,
+            temperature=0.7
+        )
+
+        for model_name in ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]:
             try:
                 res = client.models.generate_content(
                     model=model_name,
-                    contents=coach_prompt
+                    contents=coach_prompt,
+                    config=config
                 )
                 if res and res.text and res.text.strip():
                     return res.text.strip()
             except Exception:
                 continue
+
     except Exception as e:
         print(f"[Warning] Gemini Pronunciation Coach failed: {e}")
     return None
