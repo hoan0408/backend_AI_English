@@ -352,25 +352,14 @@ def send_chat_voice_message(
     # 2. Tiền xử lý chuẩn hóa âm thanh (16kHz mono, cắt khoảng lặng)
     proc_filepath = preprocess_audio(user_filepath)
 
-    # 3. Nhận diện giọng nói với Whisper ASR (Tắt tự đoán, lọc nhiễu VAD)
+    # 3. Nhận diện giọng nói với Whisper ASR (Ưu tiên Colab GPU, fallback Local)
     try:
-        from app.services.pronunciation_service import get_whisper_model
-        model = get_whisper_model()
-        segments, info = model.transcribe(
-            proc_filepath,
-            beam_size=5,
-            language="en",
-            temperature=0.0,
-            vad_filter=True,
-            vad_parameters=dict(min_silence_duration_ms=400),
-            condition_on_previous_text=False,
-            no_speech_threshold=0.6,
-            compression_ratio_threshold=2.4
-        )
-        transcribed_text = " ".join([seg.text.strip() for seg in segments]).strip()
+        from app.services.pronunciation_service import transcribe_speech
+        transcribed_text, _ = transcribe_speech(proc_filepath)
     except Exception as e:
-        print(f"[Warning] Whisper transcription failed: {e}")
+        print(f"[Warning] Transcription failed: {e}")
         transcribed_text = ""
+
     finally:
         if proc_filepath != user_filepath and os.path.exists(proc_filepath):
             try:

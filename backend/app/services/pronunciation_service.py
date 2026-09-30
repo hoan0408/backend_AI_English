@@ -1,8 +1,10 @@
 import os
 import string
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
+import requests
 import numpy as np
 import librosa
+
 from faster_whisper import WhisperModel
 from g2p_en import G2p
 from sqlalchemy.orm import Session
@@ -54,55 +56,46 @@ def extract_average_pitch(audio_path: str) -> float:
         print(f"[Warning] Không thể trích xuất pitch: {e}")
         return 0.0
 
-def analyze_and_save_pronunciation(
-    db: Session,
-    user_id: int,
-    audio_path: str,
-    target_text: str,
-    lesson_id: Optional[int] = None,
-    audio_user_url: Optional[str] = None
-) -> PronunciationAnalysisResponse:
+def transcribe_speech(audio_path: str) -> Tuple[str, List[Dict[str, Any]]]:
     """
-    Tiến hành phân tích toàn diện phát âm:
-    1. Tiền xử lý chuẩn hóa âm thanh (16kHz mono, cắt khoảng lặng thừa, chuẩn hóa biên độ)
-    2. ASR với Whisper tối ưu: tắt đoán từ (greedy temp=0), VAD lọc nhiễu, cố định tiếng Anh
-    3. Trích xuất xác suất từ (word probability) và mốc thời gian
-    4. G2P IPA chuẩn và tính độ tương đồng âm vị (Phoneme Similarity)
-    5. Đánh giá đa mức: Đạt chuẩn (Xanh), Cần cải thiện (Vàng), Sai/Thiếu (Đỏ)
-    6. Đo cao độ F0 với Librosa
-    7. Lưu kết quả và gọi Gemini AI Coach nhận xét
+    Nhận diện giọng nói tiếng Anh:
+    1. Ưu tiên gửi sang Colab GPU Server (WHISPER_COLAB_URL) nếu được cấu hình -> Xử lý siêu tốc ~0.3s.
+    2. Tự động fallback về Whisper Local trên CPU nếu Colab tắt hoặc mất mạng -> Đảm bảo không bao giờ lỗi.
     """
+    colab_url = (getattr(settings, "WHISPER_COLAB_URL", "") or "").strip().rstrip("/")
+    if colab_url:
+        try:
+            transcribe_endpoint = f"{colab_url}/transcribe"
+            with open(audio_path, "rb") as f:
+                files = {"audio_file": (os.path.basename(audio_path), f, "audio/wav")}
+                resp = requests.post(transcribe_endpoint, files=files, timeout=15)
+            if resp.status_code == 200:
+                data = resp.json()
+                raw_text = data.get("transcribed_text", "").strip()
+                words = data.get("words", [])
+                print(f"[Colab GPU STT] Thành công qua GPU T4: '{raw_text}' ({len(words)} words)")
+                return raw_text, words
+            else:
+                print(f"[Warning] Colab STT trả về mã {resp.status_code}, chuyển sang dùng Whisper Local...")
+        except Exception as e:
+            print(f"[Warning] Không thể kết nối Colab GPU ({e}), chuyển sang dùng Whisper Local...")
+
+    # Chạy Whisper Local làm phương án dự phòng
     model = get_whisper_model()
-
-    # 1. Tiền xử lý âm thanh đầu vào
-    proc_audio_path = preprocess_audio(audio_path)
-
-    # 2. Nhận diện giọng nói với Whisper (Tắt tự đoán, lọc sạch nhiễu với VAD)
-    try:
-        segments, info = model.transcribe(
-            proc_audio_path,
-            beam_size=5,
-            language="en",
-            temperature=0.0,
-            vad_filter=True,
-            vad_parameters=dict(min_silence_duration_ms=400),
-            word_timestamps=True,
-            condition_on_previous_text=False,
-            no_speech_threshold=0.6,
-            compression_ratio_threshold=2.4
-        )
-        transcribed_segments = list(segments)
-    finally:
-        # Dọn dẹp file tạm nếu đã tạo file tiền xử lý riêng
-        if proc_audio_path != audio_path and os.path.exists(proc_audio_path):
-            try:
-                os.remove(proc_audio_path)
-            except Exception:
-                pass
-
+    segments, info = model.transcribe(
+        audio_path,
+        beam_size=5,
+        language="en",
+        temperature=0.0,
+        vad_filter=True,
+        vad_parameters=dict(min_silence_duration_ms=400),
+        word_timestamps=True,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.6,
+        compression_ratio_threshold=2.4
+    )
+    transcribed_segments = list(segments)
     raw_user_text = " ".join([seg.text.strip() for seg in transcribed_segments]).strip()
-
-    # 3. Trích xuất danh sách từ người dùng đã phát âm kèm xác suất và timestamps
     detected_words: List[Dict[str, Any]] = []
     for seg in transcribed_segments:
         if seg.words:
@@ -115,6 +108,40 @@ def analyze_and_save_pronunciation(
                         "end": round(w.end, 2),
                         "prob": round(float(w.probability), 2)
                     })
+    return raw_user_text, detected_words
+
+def analyze_and_save_pronunciation(
+    db: Session,
+    user_id: int,
+    audio_path: str,
+    target_text: str,
+    lesson_id: Optional[int] = None,
+    audio_user_url: Optional[str] = None
+) -> PronunciationAnalysisResponse:
+    """
+    Tiến hành phân tích toàn diện phát âm:
+    1. Tiền xử lý chuẩn hóa âm thanh (16kHz mono, cắt khoảng lặng thừa, chuẩn hóa biên độ)
+    2. ASR với Whisper GPU (Colab) hoặc Whisper Local (Greedy temp=0, VAD lọc nhiễu)
+    3. Trích xuất xác suất từ (word probability) và mốc thời gian
+    4. G2P IPA chuẩn và tính độ tương đồng âm vị (Phoneme Similarity)
+    5. Đánh giá đa mức: Đạt chuẩn (Xanh), Cần cải thiện (Vàng), Sai/Thiếu (Đỏ)
+    6. Đo cao độ F0 với Librosa
+    7. Lưu kết quả và gọi Gemini AI Coach nhận xét
+    """
+    # 1. Tiền xử lý âm thanh đầu vào
+    proc_audio_path = preprocess_audio(audio_path)
+
+    # 2. Nhận diện giọng nói với Whisper (Colab GPU hoặc Local)
+    try:
+        raw_user_text, detected_words = transcribe_speech(proc_audio_path)
+    finally:
+        # Dọn dẹp file tạm nếu đã tạo file tiền xử lý riêng
+        if proc_audio_path != audio_path and os.path.exists(proc_audio_path):
+            try:
+                os.remove(proc_audio_path)
+            except Exception:
+                pass
+
 
     clean_target_text = target_text.translate(str.maketrans('', '', string.punctuation)).lower()
     target_words = clean_target_text.split()
