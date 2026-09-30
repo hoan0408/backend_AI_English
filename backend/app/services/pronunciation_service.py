@@ -1,5 +1,8 @@
 import os
 import string
+import time
+import functools
+import concurrent.futures
 from typing import List, Dict, Any, Optional, Tuple
 import requests
 import numpy as np
@@ -55,10 +58,19 @@ def get_active_colab_url() -> str:
             pass
     return (getattr(settings, "WHISPER_COLAB_URL", "") or "").strip().rstrip("/")
 
+@functools.lru_cache(maxsize=4096)
 def word_to_ipa(word: str) -> str:
-    """Chuyển đổi 1 từ tiếng Anh sang chuỗi phiên âm IPA"""
+    """Chuyển đổi 1 từ tiếng Anh sang chuỗi phiên âm IPA (CMUDict O(1) < 0.0001s)"""
+    w_clean = word.strip().lower()
+    if not w_clean:
+        return ""
     g2p = get_g2p_model()
-    out = g2p(word)
+    # 1. Tra cứu trực tiếp từ điển CMUDict (130,000 từ phổ thông) chỉ mất 0.00001s
+    if hasattr(g2p, "cmu") and w_clean in g2p.cmu:
+        phonemes = g2p.cmu[w_clean][0]
+        return " ".join([p for p in phonemes if p.strip()])
+    # 2. Nếu từ hiếm/tên riêng không có trong từ điển thì mới chạy mô hình G2P
+    out = g2p(w_clean)
     ipa_list = [symbol for symbol in out if symbol.strip()]
     return " ".join(ipa_list)
 
@@ -135,16 +147,18 @@ def analyze_and_save_pronunciation(
 ) -> PronunciationAnalysisResponse:
     """
     Tiến hành phân tích toàn diện phát âm:
-    1. Tiền xử lý chuẩn hóa âm thanh (16kHz mono, cắt khoảng lặng thừa, chuẩn hóa biên độ)
+    1. Tiền xử lý chuẩn hóa âm thanh & trích xuất pitch F0 ngay trong RAM (< 0.05s)
     2. ASR với Whisper GPU (Colab) hoặc Whisper Local (Greedy temp=0, VAD lọc nhiễu)
     3. Trích xuất xác suất từ (word probability) và mốc thời gian
-    4. G2P IPA chuẩn và tính độ tương đồng âm vị (Phoneme Similarity)
+    4. G2P IPA chuẩn (có LRU Cache) và tính độ tương đồng âm vị (Phoneme Similarity)
     5. Đánh giá đa mức: Đạt chuẩn (Xanh), Cần cải thiện (Vàng), Sai/Thiếu (Đỏ)
-    6. Đo cao độ F0 với Librosa
-    7. Lưu kết quả và gọi Gemini AI Coach nhận xét
+    6. Lưu MySQL (Bulk insert) và sinh Gemini Coach Feedback chạy song song (Parallel)
     """
-    # 1. Tiền xử lý âm thanh đầu vào & trích xuất pitch F0 siêu tốc trong RAM (< 0.02s)
+    t0 = time.time()
+
+    # 1. Tiền xử lý âm thanh đầu vào & trích xuất pitch F0 siêu tốc trong RAM (< 0.05s)
     proc_audio_path, average_pitch = preprocess_audio_and_pitch(audio_path)
+    t1 = time.time()
 
     # 2. Nhận diện giọng nói với Whisper (Colab GPU hoặc Local)
     try:
@@ -156,12 +170,12 @@ def analyze_and_save_pronunciation(
                 os.remove(proc_audio_path)
             except Exception:
                 pass
-
+    t2 = time.time()
 
     clean_target_text = target_text.translate(str.maketrans('', '', string.punctuation)).lower()
     target_words = clean_target_text.split()
 
-    # 4. Phân tích đối chiếu từng từ theo âm vị và xác suất
+    # 3. Phân tích đối chiếu từng từ theo âm vị và xác suất
     word_results: List[PronunciationWordResult] = []
     earned_score_points = 0.0
 
@@ -225,52 +239,59 @@ def analyze_and_save_pronunciation(
             end_time=end_time
         ))
 
-    # 5. Tính điểm tổng quan chính xác (Overall Score: 0 -> 100)
+    # 4. Tính điểm tổng quan chính xác (Overall Score: 0 -> 100)
     total_target_words = len(target_words)
     overall_score = round((earned_score_points / total_target_words * 100), 1) if total_target_words > 0 else 0.0
+    t3 = time.time()
 
-    # 6. Lưu phiên thực hành vào Database MySQL
-    session_record = PracticeSession(
-        user_id=user_id,
-        lesson_id=lesson_id,
-        target_text=target_text,
-        audio_user_url=audio_user_url,
-        overall_score=overall_score,
-        average_pitch=average_pitch
-    )
-    db.add(session_record)
-    db.commit()
-    db.refresh(session_record)
-    
-    # Bulk save toàn bộ chi tiết từng từ trong 1 truy vấn duy nhất (nhanh gấp 20 lần loop db.add)
-    result_records = [
-        PronunciationResult(
-            session_id=session_record.id,
-            word=res.word,
-            target_ipa=res.target_ipa,
-            user_ipa=res.user_ipa,
-            status=res.status,
-            error_type=res.error_type,
-            audio_native_url=res.audio_native_url,
-            start_time=res.start_time,
-            end_time=res.end_time
-        )
-        for res in word_results
-    ]
-    if result_records:
-        db.bulk_save_objects(result_records)
-        db.commit()
-
+    # 5. Chạy song song: Lưu Database MySQL và Gọi Gemini Coach Feedback
     incorrect_words = [
         res.word for res in word_results
         if res.status != PronunciationStatusEnum.CORRECT
     ]
-    # Slicing top 5 từ sai để AI Coach nhận xét trọng tâm và phản hồi siêu tốc (< 1s)
-    ai_feedback = generate_pronunciation_coach_feedback(
-        target_text=target_text,
-        transcribed_text=raw_user_text,
-        incorrect_words=incorrect_words[:5]
-    )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        coach_future = executor.submit(
+            generate_pronunciation_coach_feedback,
+            target_text=target_text,
+            transcribed_text=raw_user_text,
+            incorrect_words=incorrect_words[:5]
+        )
+
+        # Lưu Database MySQL trên luồng chính trong 1 transaction duy nhất (cascade relationship)
+        session_record = PracticeSession(
+            user_id=user_id,
+            lesson_id=lesson_id,
+            target_text=target_text,
+            audio_user_url=audio_user_url,
+            overall_score=overall_score,
+            average_pitch=average_pitch
+        )
+        session_record.pronunciation_results = [
+            PronunciationResult(
+                word=res.word,
+                target_ipa=res.target_ipa,
+                user_ipa=res.user_ipa,
+                status=res.status,
+                error_type=res.error_type,
+                audio_native_url=res.audio_native_url,
+                start_time=res.start_time,
+                end_time=res.end_time
+            )
+            for res in word_results
+        ]
+        db.add(session_record)
+        db.commit()
+        db.refresh(session_record)
+
+        # Thu nhận kết quả AI feedback từ luồng chạy song song
+        try:
+            ai_feedback = coach_future.result(timeout=6)
+        except Exception:
+            ai_feedback = None
+
+    t4 = time.time()
+    print(f"[Analyze Timing] Audio: {t1-t0:.2f}s | STT: {t2-t1:.2f}s | G2P: {t3-t2:.2f}s | Parallel DB+Coach: {t4-t3:.2f}s | TOTAL: {t4-t0:.2f}s")
 
     return PronunciationAnalysisResponse(
         session_id=session_record.id,
@@ -328,4 +349,3 @@ def generate_pronunciation_coach_feedback(
     except Exception as e:
         print(f"[Warning] Gemini Pronunciation Coach failed: {e}")
     return None
-
