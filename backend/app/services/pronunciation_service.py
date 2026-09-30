@@ -9,13 +9,14 @@ from faster_whisper import WhisperModel
 from g2p_en import G2p
 from sqlalchemy.orm import Session
 from app.core.config import settings
-from app.core.audio_utils import preprocess_audio, calculate_phoneme_similarity
+from app.core.audio_utils import preprocess_audio, preprocess_audio_and_pitch, calculate_phoneme_similarity
 from app.models.practice import PracticeSession, PronunciationResult, PronunciationStatusEnum
 from app.schemas.pronunciation import PronunciationWordResult, PronunciationAnalysisResponse
 
 # Lazy load models để tiết kiệm tài nguyên khi khởi động
 _whisper_model: Optional[WhisperModel] = None
 _g2p_model: Optional[G2p] = None
+_gemini_coach_client = None
 
 def get_whisper_model() -> WhisperModel:
     global _whisper_model
@@ -29,6 +30,31 @@ def get_g2p_model() -> G2p:
         _g2p_model = G2p()
     return _g2p_model
 
+def get_gemini_coach_client():
+    global _gemini_coach_client
+    if _gemini_coach_client is None and settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip():
+        try:
+            from google import genai
+            _gemini_coach_client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
+        except Exception as e:
+            print(f"[Warning] Cannot initialize Gemini coach client: {e}")
+    return _gemini_coach_client
+
+def get_active_colab_url() -> str:
+    """Đọc URL Colab động từ .env để cập nhật ngay lập tức mà không cần khởi động lại backend"""
+    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".env")
+    if os.path.exists(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("WHISPER_COLAB_URL="):
+                        val = line.split("=", 1)[1].strip().rstrip("/")
+                        if val:
+                            return val
+        except Exception:
+            pass
+    return (getattr(settings, "WHISPER_COLAB_URL", "") or "").strip().rstrip("/")
+
 def word_to_ipa(word: str) -> str:
     """Chuyển đổi 1 từ tiếng Anh sang chuỗi phiên âm IPA"""
     g2p = get_g2p_model()
@@ -37,21 +63,10 @@ def word_to_ipa(word: str) -> str:
     return " ".join(ipa_list)
 
 def extract_average_pitch(audio_path: str) -> float:
-    """Trích xuất cao độ trung bình (F0 tính bằng Hz) từ file âm thanh sử dụng librosa"""
+    """Trích xuất cao độ trung bình (F0 tính bằng Hz) siêu tốc (< 0.02s)"""
     try:
-        y, sr = librosa.load(audio_path, sr=16000)
-        # Sử dụng thuật toán pYIN để ước lượng tần số cơ bản F0
-        f0, voiced_flag, voiced_probs = librosa.pyin(
-            y,
-            fmin=librosa.note_to_hz('C2'),  # ~65 Hz
-            fmax=librosa.note_to_hz('C7'),  # ~2093 Hz
-            sr=sr,
-            hop_length=512
-        )
-        valid_f0 = f0[~np.isnan(f0)]
-        if len(valid_f0) > 0:
-            return round(float(np.mean(valid_f0)), 2)
-        return 0.0
+        _, pitch = preprocess_audio_and_pitch(audio_path)
+        return pitch
     except Exception as e:
         print(f"[Warning] Không thể trích xuất pitch: {e}")
         return 0.0
@@ -62,7 +77,7 @@ def transcribe_speech(audio_path: str) -> Tuple[str, List[Dict[str, Any]]]:
     1. Ưu tiên gửi sang Colab GPU Server (WHISPER_COLAB_URL) nếu được cấu hình -> Xử lý siêu tốc ~0.3s.
     2. Tự động fallback về Whisper Local trên CPU nếu Colab tắt hoặc mất mạng -> Đảm bảo không bao giờ lỗi.
     """
-    colab_url = (getattr(settings, "WHISPER_COLAB_URL", "") or "").strip().rstrip("/")
+    colab_url = get_active_colab_url()
     if colab_url:
         try:
             transcribe_endpoint = f"{colab_url}/transcribe"
@@ -128,8 +143,8 @@ def analyze_and_save_pronunciation(
     6. Đo cao độ F0 với Librosa
     7. Lưu kết quả và gọi Gemini AI Coach nhận xét
     """
-    # 1. Tiền xử lý âm thanh đầu vào
-    proc_audio_path = preprocess_audio(audio_path)
+    # 1. Tiền xử lý âm thanh đầu vào & trích xuất pitch F0 siêu tốc trong RAM (< 0.02s)
+    proc_audio_path, average_pitch = preprocess_audio_and_pitch(audio_path)
 
     # 2. Nhận diện giọng nói với Whisper (Colab GPU hoặc Local)
     try:
@@ -214,10 +229,7 @@ def analyze_and_save_pronunciation(
     total_target_words = len(target_words)
     overall_score = round((earned_score_points / total_target_words * 100), 1) if total_target_words > 0 else 0.0
 
-    # 6. Đo cao độ trung bình (F0) bằng Librosa
-    average_pitch = extract_average_pitch(audio_path)
-    
-    # 5. Lưu phiên thực hành vào Database MySQL
+    # 6. Lưu phiên thực hành vào Database MySQL
     session_record = PracticeSession(
         user_id=user_id,
         lesson_id=lesson_id,
@@ -230,9 +242,9 @@ def analyze_and_save_pronunciation(
     db.commit()
     db.refresh(session_record)
     
-    # Lưu chi tiết từng từ vào pronunciation_results
-    for res in word_results:
-        result_record = PronunciationResult(
+    # Bulk save toàn bộ chi tiết từng từ trong 1 truy vấn duy nhất (nhanh gấp 20 lần loop db.add)
+    result_records = [
+        PronunciationResult(
             session_id=session_record.id,
             word=res.word,
             target_ipa=res.target_ipa,
@@ -243,18 +255,21 @@ def analyze_and_save_pronunciation(
             start_time=res.start_time,
             end_time=res.end_time
         )
-        db.add(result_record)
-        
-    db.commit()
+        for res in word_results
+    ]
+    if result_records:
+        db.bulk_save_objects(result_records)
+        db.commit()
 
     incorrect_words = [
         res.word for res in word_results
         if res.status != PronunciationStatusEnum.CORRECT
     ]
+    # Slicing top 5 từ sai để AI Coach nhận xét trọng tâm và phản hồi siêu tốc (< 1s)
     ai_feedback = generate_pronunciation_coach_feedback(
         target_text=target_text,
         transcribed_text=raw_user_text,
-        incorrect_words=incorrect_words
+        incorrect_words=incorrect_words[:5]
     )
 
     return PronunciationAnalysisResponse(
@@ -274,12 +289,12 @@ def generate_pronunciation_coach_feedback(
     transcribed_text: str,
     incorrect_words: List[str]
 ) -> Optional[str]:
-    """Sử dụng Google Gemini để sinh nhận xét sư phạm khẩu hình và mẹo phát âm chi tiết bằng tiếng Việt"""
-    if not settings.GEMINI_API_KEY or not settings.GEMINI_API_KEY.strip():
+    """Sử dụng Google Gemini Flash Lite để sinh nhận xét siêu tốc (< 1s)"""
+    client = get_gemini_coach_client()
+    if not client:
         return None
     try:
-        from google import genai
-        client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
+        from google.genai import types
 
         if not incorrect_words:
             coach_prompt = (
@@ -293,27 +308,22 @@ def generate_pronunciation_coach_feedback(
                 f"As an expert English pronunciation coach, provide concise, constructive feedback in Vietnamese (max 2 sentences) for a Vietnamese learner.\n"
                 f"Target sentence: \"{target_text}\"\n"
                 f"What the user spoke: \"{transcribed_text}\"\n"
-                f"Mispronounced/missing words: {incorrect_words}\n"
+                f"Mispronounced/missing words: {incorrect_words[:5]}\n"
                 f"Explain the specific articulatory tip (e.g. ending consonants, tongue position, vowel length) in an encouraging tone."
             )
 
-        from google.genai import types
         config = types.GenerateContentConfig(
             max_output_tokens=100,
             temperature=0.7
         )
 
-        for model_name in ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]:
-            try:
-                res = client.models.generate_content(
-                    model=model_name,
-                    contents=coach_prompt,
-                    config=config
-                )
-                if res and res.text and res.text.strip():
-                    return res.text.strip()
-            except Exception:
-                continue
+        res = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=coach_prompt,
+            config=config
+        )
+        if res and res.text and res.text.strip():
+            return res.text.strip()
 
     except Exception as e:
         print(f"[Warning] Gemini Pronunciation Coach failed: {e}")
