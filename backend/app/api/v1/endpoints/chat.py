@@ -22,6 +22,11 @@ def list_scenarios():
     """Lấy danh sách kịch bản như Phỏng vấn, Đặt phòng khách sạn, Gọi món nhà hàng..."""
     return chat_service.get_all_scenarios()
 
+@router.post("/scenarios", response_model=ScenarioItem, status_code=status.HTTP_201_CREATED, summary="Tạo kịch bản đóng vai mới (Lưu vào danh sách)")
+def create_scenario(scenario: ScenarioItem):
+    """Thêm kịch bản đóng vai mới vào danh sách hệ thống"""
+    return chat_service.add_custom_scenario(scenario)
+
 @router.post("/conversations", response_model=ConversationDetailResponse, status_code=status.HTTP_201_CREATED, summary="Bắt đầu phiên hội thoại đóng vai mới (Kèm giọng nói mở đầu của Bot)")
 @router.post("/start", response_model=ConversationDetailResponse, status_code=status.HTTP_201_CREATED, summary="Bắt đầu phiên hội thoại đóng vai mới (Alias)")
 def create_conversation(
@@ -31,7 +36,12 @@ def create_conversation(
     db: Session = Depends(get_db)
 ):
     user_id = current_user.id if current_user else 1
-    conv = chat_service.start_conversation(db, user_id, req.scenario_id)
+    conv = chat_service.start_conversation(
+        db=db,
+        user_id=user_id,
+        scenario_id=req.scenario_id,
+        custom_topic=req.custom_topic
+    )
     messages = db.query(ChatMessage).filter(ChatMessage.conversation_id == conv.id).all()
 
     return ConversationDetailResponse(

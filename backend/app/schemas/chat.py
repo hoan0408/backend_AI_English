@@ -12,7 +12,8 @@ class ScenarioItem(BaseModel):
     starter_message: str
 
 class ConversationStartRequest(BaseModel):
-    scenario_id: str
+    scenario_id: Optional[str] = "custom"
+    custom_topic: Optional[str] = None  # Chủ đề bất kỳ do người dùng tự nhập (ví dụ: "Mua vé xem phim", "Gọi đồ ở Starbucks")
 
 class ChatMessageSendRequest(BaseModel):
     message_text: str

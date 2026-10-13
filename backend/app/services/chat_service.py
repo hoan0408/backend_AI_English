@@ -2,7 +2,7 @@ import os
 import uuid
 import asyncio
 import random
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from sqlalchemy.orm import Session
 import edge_tts
 from app.core.config import settings
@@ -62,6 +62,92 @@ def get_all_scenarios() -> List[ScenarioItem]:
 
 def get_scenario_by_id(scenario_id: str) -> Optional[ScenarioItem]:
     return SCENARIOS.get(scenario_id)
+
+def add_custom_scenario(scenario: ScenarioItem, voice: str = "en-US-JennyNeural") -> ScenarioItem:
+    """Thêm một kịch bản mới vào danh sách hệ thống"""
+    SCENARIOS[scenario.id] = scenario
+    SCENARIO_VOICES[scenario.id] = voice
+    return scenario
+
+def generate_custom_scenario(topic: str) -> ScenarioItem:
+    """Sử dụng Gemini để tự động tạo vai trò, mô tả và câu chào mở đầu theo bất kỳ chủ đề nào người dùng yêu cầu"""
+    client = get_gemini_client()
+    cleaned_topic = topic.strip()
+    
+    fallback_item = ScenarioItem(
+        id=f"custom_{uuid.uuid4().hex[:8]}",
+        title=f"Custom Topic: {cleaned_topic[:80]}",
+        description=f"Thực hành giao tiếp tiếng Anh theo chủ đề: {cleaned_topic}",
+        bot_role=f"A native English speaker knowledgeable about {cleaned_topic}",
+        user_role="English Learner",
+        starter_message=f"Hello! I'm excited to talk with you about {cleaned_topic}. What would you like to discuss first?"
+    )
+    
+    if not client:
+        return fallback_item
+        
+    try:
+        from google.genai import types
+        import json
+        
+        prompt = (
+            f"You are an expert English conversation designer. The user wants to practice English with a custom topic: \"{cleaned_topic}\".\n"
+            f"Generate a realistic English roleplay scenario in JSON format with exactly these keys:\n"
+            f"- \"title\": A concise title in English and Vietnamese in parentheses (max 100 chars), e.g. \"Ordering Coffee at Starbucks (Gọi cà phê Starbucks)\"\n"
+            f"- \"description\": Short explanation in Vietnamese (1 sentence) about what the learner will practice.\n"
+            f"- \"bot_role\": The character role the AI will play in English, e.g. \"Starbucks Barista\"\n"
+            f"- \"user_role\": The character role the learner will play in English, e.g. \"Customer\"\n"
+            f"- \"starter_message\": A natural, welcoming opening line in English (1-2 sentences) by the bot to start the roleplay.\n"
+            f"Return ONLY valid raw JSON without any markdown formatting or code blocks."
+        )
+        
+        config = types.GenerateContentConfig(
+            max_output_tokens=250,
+            temperature=0.7
+        )
+        
+        res = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+            config=config
+        )
+        
+        if res and res.text:
+            raw_text = res.text.strip()
+            if raw_text.startswith("```"):
+                raw_text = raw_text.split("\n", 1)[1]
+            if raw_text.endswith("```"):
+                raw_text = raw_text.rsplit("\n", 1)[0]
+            data = json.loads(raw_text.strip())
+            
+            return ScenarioItem(
+                id=f"custom_{uuid.uuid4().hex[:8]}",
+                title=data.get("title", f"Custom: {cleaned_topic[:60]}"),
+                description=data.get("description", f"Thực hành giao tiếp tiếng Anh theo chủ đề: {cleaned_topic}"),
+                bot_role=data.get("bot_role", "Native English Speaker"),
+                user_role=data.get("user_role", "English Learner"),
+                starter_message=data.get("starter_message", f"Hello! Let's talk about {cleaned_topic}.")
+            )
+    except Exception as e:
+        print(f"[Warning] Failed to generate custom scenario with Gemini: {e}")
+        
+    return fallback_item
+
+def get_scenario_for_conversation(scenario_title: str) -> Tuple[ScenarioItem, str]:
+    """Tìm kịch bản phù hợp từ 4 kịch bản mẫu, hoặc tạo kịch bản đóng vai động từ scenario_title"""
+    for s_id, s in SCENARIOS.items():
+        if s.title == scenario_title:
+            return s, SCENARIO_VOICES.get(s_id, "en-US-JennyNeural")
+            
+    custom_scenario = ScenarioItem(
+        id="custom",
+        title=scenario_title,
+        description=f"Thực hành giao tiếp tiếng Anh theo chủ đề: {scenario_title}",
+        bot_role=f"A friendly native English partner discussing {scenario_title}",
+        user_role="English Learner",
+        starter_message=""
+    )
+    return custom_scenario, "en-US-JennyNeural"
 
 def calculate_fluency_score(user_text: str, history_len: int) -> float:
     """Tính toán điểm lưu loát (Fluency Score: 0 -> 100) dựa trên độ dài, từ vựng và số lượt nói"""
@@ -237,16 +323,34 @@ def generate_bot_audio(text: str, voice: str = "en-US-JennyNeural") -> Optional[
         print(f"[Warning] Failed to generate bot audio: {e}")
         return None
 
-def start_conversation(db: Session, user_id: int, scenario_id: str) -> Conversation:
-    scenario = get_scenario_by_id(scenario_id)
-    if not scenario:
-        scenario_title = "English Practice Conversation"
-        starter = "Hello! Let's practice English together today."
+def start_conversation(
+    db: Session,
+    user_id: int,
+    scenario_id: Optional[str] = "custom",
+    custom_topic: Optional[str] = None
+) -> Conversation:
+    scenario = None
+    voice = "en-US-JennyNeural"
+
+    # 1. Người dùng tự gõ chủ đề tùy ý (custom_topic)
+    if custom_topic and custom_topic.strip():
+        scenario = generate_custom_scenario(custom_topic.strip())
         voice = "en-US-JennyNeural"
-    else:
-        scenario_title = scenario.title
-        starter = scenario.starter_message
+    # 2. Chọn 1 trong các kịch bản có sẵn
+    elif scenario_id and scenario_id in SCENARIOS:
+        scenario = SCENARIOS[scenario_id]
         voice = SCENARIO_VOICES.get(scenario_id, "en-US-JennyNeural")
+    # 3. scenario_id truyền vào trực tiếp là tên chủ đề mới
+    elif scenario_id and scenario_id not in ["custom", "", "none"]:
+        scenario = generate_custom_scenario(scenario_id)
+        voice = "en-US-JennyNeural"
+    # 4. Fallback mặc định
+    else:
+        scenario = SCENARIOS["daily_smalltalk"]
+        voice = SCENARIO_VOICES["daily_smalltalk"]
+
+    scenario_title = scenario.title
+    starter = scenario.starter_message
 
     conversation = Conversation(
         user_id=user_id,
@@ -299,17 +403,8 @@ def send_chat_message(
         ChatMessage.conversation_id == conv.id
     ).order_by(ChatMessage.created_at.asc()).all()
 
-    # Tìm kịch bản tương ứng
-    matched_scenario = None
-    voice = "en-US-JennyNeural"
-    for s_id, s in SCENARIOS.items():
-        if s.title == conv.scenario_title:
-            matched_scenario = s
-            voice = SCENARIO_VOICES.get(s_id, "en-US-JennyNeural")
-            break
-    if not matched_scenario:
-        matched_scenario = SCENARIOS["daily_smalltalk"]
-        voice = SCENARIO_VOICES["daily_smalltalk"]
+    # Tìm kịch bản tương ứng hoặc tạo kịch bản động từ scenario_title
+    matched_scenario, voice = get_scenario_for_conversation(conv.scenario_title)
 
     # 3. Tính điểm lưu loát và cập nhật hội thoại
     new_fluency = calculate_fluency_score(message_text, len(history))
@@ -403,16 +498,8 @@ def send_chat_voice_message(
         ChatMessage.conversation_id == conv.id
     ).order_by(ChatMessage.created_at.asc()).all()
 
-    matched_scenario = None
-    voice = "en-US-JennyNeural"
-    for s_id, s in SCENARIOS.items():
-        if s.title == conv.scenario_title:
-            matched_scenario = s
-            voice = SCENARIO_VOICES.get(s_id, "en-US-JennyNeural")
-            break
-    if not matched_scenario:
-        matched_scenario = SCENARIOS["daily_smalltalk"]
-        voice = SCENARIO_VOICES["daily_smalltalk"]
+    # 4. Tìm kịch bản tương ứng hoặc tạo kịch bản động từ scenario_title
+    matched_scenario, voice = get_scenario_for_conversation(conv.scenario_title)
 
     # 5. Cập nhật điểm lưu loát
     new_fluency = calculate_fluency_score(transcribed_text, len(history))
