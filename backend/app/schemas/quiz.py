@@ -121,6 +121,7 @@ class QuestionResultDetail(BaseModel):
     selected_answer_id: Optional[int] = None
     selected_answer_text: Optional[str] = None
     correct_answer_text: Optional[str] = None
+    correct_answer_id: Optional[int] = None
     is_correct: bool
     explanation: Optional[str] = None
 

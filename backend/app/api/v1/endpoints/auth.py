@@ -4,7 +4,9 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import create_access_token
 from app.models.user import User
-from app.schemas.user import UserCreate, UserLogin, UserResponse, UserUpdateLevel, Token
+from app.schemas.user import UserCreate, UserLogin, UserResponse, UserUpdateLevel, Token, UserPreferencesUpdate, UserPreferencesResponse
+from app.models.learning import LearningState
+from app.schemas.learning import LearningStatePayload
 from app.services import auth_service
 
 router = APIRouter()
@@ -108,4 +110,29 @@ def update_target_level(
     db.commit()
     db.refresh(current_user)
     return current_user
+
+
+@router.put("/preferences", response_model=UserPreferencesResponse, summary="Lưu thông tin cá nhân và cài đặt học tập")
+def update_preferences(
+    preferences: UserPreferencesUpdate,
+    current_user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db)
+):
+    record = db.get(LearningState, current_user.id)
+    state = dict(record.state) if record else LearningStatePayload().model_dump()
+    state.update(goal=preferences.goal, daily_minutes=preferences.daily_minutes, onboarded=True)
+    if record is None:
+        record = LearningState(user_id=current_user.id)
+        db.add(record)
+    record.state = state
+    current_user.full_name = preferences.full_name
+    current_user.target_level = preferences.target_level
+    # Save both tables in the same transaction without replacing progress or drafts.
+    db.commit()
+    db.refresh(current_user)
+    return UserPreferencesResponse(
+        user=UserResponse.model_validate(current_user),
+        goal=preferences.goal,
+        daily_minutes=preferences.daily_minutes
+    )
 

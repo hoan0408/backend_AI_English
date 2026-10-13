@@ -6,6 +6,8 @@ from app.models.curriculum import TopicLevelEnum, LessonTypeEnum
 # --- LESSON CONTENT SCHEMAS ---
 class LessonContentBase(BaseModel):
     target_text: str
+    task_guidance: Optional[str] = None
+    sample_text: Optional[str] = None
     ipa_guide: Optional[str] = None
     hint_translation: Optional[str] = None
     audio_url: Optional[str] = None

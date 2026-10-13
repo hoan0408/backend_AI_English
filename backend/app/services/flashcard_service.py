@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from typing import List, Optional
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from app.models.flashcard import FlashcardDeck, Flashcard, UserFlashcardProgress, FlashcardStatusEnum
 from app.schemas.flashcard import FlashcardDeckCreate, FlashcardCreate
 
@@ -70,24 +70,20 @@ def add_card_to_deck(db: Session, deck_id: int, card_in: FlashcardCreate) -> Fla
 def get_cards_to_review(db: Session, user_id: int, deck_id: Optional[int] = None) -> List[Flashcard]:
     """Lấy các thẻ đến hạn cần ôn tập (Spaced Repetition) hoặc thẻ mới chưa học"""
     now = datetime.utcnow()
-    query = db.query(Flashcard)
+    query = db.query(Flashcard).join(FlashcardDeck).outerjoin(
+        UserFlashcardProgress,
+        and_(UserFlashcardProgress.flashcard_id == Flashcard.id,
+             UserFlashcardProgress.user_id == user_id)
+    ).filter(
+        or_(FlashcardDeck.is_public == True, FlashcardDeck.user_id == user_id),
+        or_(UserFlashcardProgress.id.is_(None),
+            UserFlashcardProgress.next_review_at.is_(None),
+            UserFlashcardProgress.next_review_at <= now)
+    )
     if deck_id:
         query = query.filter(Flashcard.deck_id == deck_id)
         
-    all_cards = query.all()
-    review_cards = []
-    
-    for card in all_cards:
-        progress = db.query(UserFlashcardProgress).filter(
-            UserFlashcardProgress.user_id == user_id,
-            UserFlashcardProgress.flashcard_id == card.id
-        ).first()
-        
-        # Nếu chưa từng học (thẻ mới) hoặc đã đến thời điểm next_review_at
-        if not progress or not progress.next_review_at or progress.next_review_at <= now:
-            review_cards.append(card)
-            
-    return review_cards
+    return query.order_by(Flashcard.id.asc()).all()
 
 def review_card(db: Session, user_id: int, flashcard_id: int, is_remembered: bool) -> UserFlashcardProgress:
     """Cập nhật trạng thái ghi nhớ của thẻ theo thuật toán Leitner Spaced Repetition"""

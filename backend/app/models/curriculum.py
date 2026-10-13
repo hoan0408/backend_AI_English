@@ -53,6 +53,8 @@ class LessonContent(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     lesson_id = Column(Integer, ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False)
     target_text = Column(Text, nullable=False)
+    task_guidance = Column(Text, nullable=True)
+    sample_text = Column(Text, nullable=True)
     ipa_guide = Column(Text, nullable=True)
     hint_translation = Column(Text, nullable=True)
     audio_url = Column(String(500), nullable=True)

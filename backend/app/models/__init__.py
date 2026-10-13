@@ -1,4 +1,5 @@
 from app.core.database import Base
+from app.models.learning import LearningState
 from app.models.user import User, TargetLevelEnum
 from app.models.curriculum import Topic, Lesson, LessonContent, TopicLevelEnum, LessonTypeEnum
 from app.models.practice import PracticeSession, PronunciationResult, PronunciationStatusEnum

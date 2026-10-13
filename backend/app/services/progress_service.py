@@ -34,11 +34,12 @@ def get_user_dashboard(db: Session, user: User) -> UserProgressDashboardResponse
     )
 
     # 2. Thống kê Bài viết (Writing)
-    essays = db.query(WritingResult).filter(WritingResult.user_id == user.id).all()
+    essays = db.query(WritingResult).filter(WritingResult.user_id == user.id).order_by(WritingResult.created_at, WritingResult.id).all()
     total_essays = len(essays)
     if total_essays > 0:
-        avg_writing_score = round(sum(e.overall_score for e in essays) / total_essays, 1)
-        latest_band = essays[-1].estimated_band or "5.5"
+        scores = [e.overall_score for e in essays if e.overall_score is not None]
+        avg_writing_score = round(sum(scores) / len(scores), 1) if scores else 0.0
+        latest_band = next((e.estimated_band for e in reversed(essays) if e.estimated_band), 'N/A')
     else:
         avg_writing_score = 0.0
         latest_band = "N/A"
@@ -79,8 +80,8 @@ def get_user_dashboard(db: Session, user: User) -> UserProgressDashboardResponse
     for e in essays[-5:]:
         activities.append(RecentActivity(
             type="WRITING",
-            title=f"Chấm bài viết (Band {e.estimated_band})",
-            score=float(e.overall_score),
+            title=f"Luyện viết (Band tham khảo {e.estimated_band})" if e.estimated_band else "Kiểm tra bài viết",
+            score=float(e.overall_score) if e.overall_score is not None else None,
             created_at=e.created_at
         ))
     for c in conversations[-5:]:

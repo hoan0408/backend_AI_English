@@ -10,7 +10,7 @@ router = APIRouter()
 
 @router.get("/dashboard", response_model=UserProgressDashboardResponse, summary="Dashboard theo dõi tiến độ và thành tích học viên")
 def get_student_dashboard(
-    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
+    current_user: User = Depends(auth_service.get_current_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -20,7 +20,7 @@ def get_student_dashboard(
     - Trợ lý Chat: tổng số lượt hội thoại, điểm lưu loát (fluency)
     - Dòng sự kiện hoạt động gần nhất
     """
-    user = current_user or db.query(User).first()
+    user = current_user
     if not user:
         raise HTTPException(status_code=404, detail="Chưa có học viên nào trong hệ thống.")
     return progress_service.get_user_dashboard(db, user)

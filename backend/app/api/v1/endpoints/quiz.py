@@ -13,6 +13,8 @@ from app.schemas.quiz import (
     QuizQuestionCreate,
     QuizQuestionDetailResponse,
     QuizSubmitRequest,
+    QuizSubmitAnswerItem,
+    QuestionResultDetail,
     QuizResultResponse,
     QuizAttemptHistoryResponse
 )
@@ -147,6 +149,21 @@ def add_question(
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Lỗi khi thêm câu hỏi: {str(e)}")
+
+@router.post("/{quiz_id}/check", response_model=QuestionResultDetail, summary="Kiểm tra một câu khi luyện tập, không lưu lần làm bài")
+def check_answer(
+    quiz_id: int,
+    answer: QuizSubmitAnswerItem,
+    current_user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db)
+):
+    try:
+        return quiz_service.check_answer(db, quiz_id, answer)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
 
 @router.post("/{quiz_id}/submit", response_model=QuizResultResponse, summary="Nộp bài kiểm tra và nhận kết quả chấm điểm tức thì")
 def submit_quiz(

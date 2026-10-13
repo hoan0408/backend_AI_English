@@ -144,6 +144,37 @@ def delete_question(db: Session, question_id: int) -> bool:
     db.commit()
     return True
 
+def check_answer(db: Session, quiz_id: int, answer) -> QuestionResultDetail:
+    """Practice feedback only: never create an attempt or update learning history."""
+    question = db.query(QuizQuestion).filter(
+        QuizQuestion.quiz_id == quiz_id, QuizQuestion.id == answer.question_id
+    ).first()
+    if not question:
+        raise LookupError("Câu hỏi không thuộc bài kiểm tra này.")
+    selected = None
+    if question.question_type == "FILL_BLANK":
+        if answer.selected_answer_id is not None or not (answer.user_input_text or '').strip():
+            raise ValueError("Nhập từ hoặc cụm từ để kiểm tra đáp án.")
+        selected_text = answer.user_input_text.strip()
+    else:
+        if answer.user_input_text is not None:
+            raise ValueError("Chọn một đáp án trong câu hỏi.")
+        selected = next((item for item in question.answers if item.id == answer.selected_answer_id), None)
+        if selected is None:
+            raise ValueError("Đáp án không thuộc câu hỏi này.")
+        selected_text = selected.answer_text
+    correct = next((item for item in question.answers if item.is_correct), None)
+    if correct is None:
+        raise ValueError("Câu hỏi chưa có đáp án chuẩn.")
+    is_correct = bool(selected.is_correct) if selected else selected_text.lower() == correct.answer_text.strip().lower()
+    return QuestionResultDetail(
+        question_id=question.id, question_text=question.question_text,
+        selected_answer_id=selected.id if selected else None, selected_answer_text=selected_text,
+        correct_answer_id=correct.id, correct_answer_text=correct.answer_text,
+        is_correct=is_correct, explanation=question.explanation
+    )
+
+
 def submit_quiz(
     db: Session,
     user_id: int,
@@ -216,6 +247,7 @@ def submit_quiz(
             selected_answer_id=selected_id,
             selected_answer_text=selected_text,
             correct_answer_text=correct_text,
+            correct_answer_id=correct_answer.id if correct_answer else None,
             is_correct=is_correct,
             explanation=q.explanation
         ))

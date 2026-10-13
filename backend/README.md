@@ -59,6 +59,12 @@ cp .env.example .env
 Điền các thông số kết nối Database MySQL và `GEMINI_API_KEY` (hoặc `OPENAI_API_KEY`).
 
 ### 3. Khởi chạy Server
+
+Khởi tạo bảng tiến độ học tập mới (chạy lặp an toàn, không thay đổi bảng cũ):
+```bash
+python migrate_learning_state.py
+```
+
 ```bash
 python run.py
 ```

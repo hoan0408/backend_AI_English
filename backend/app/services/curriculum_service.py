@@ -34,6 +34,13 @@ def get_lessons_by_topic(
         query = query.filter(Lesson.type == lesson_type)
     return query.order_by(Lesson.order_index.asc(), Lesson.id.asc()).all()
 
+def get_lessons(db: Session, lesson_type: Optional[LessonTypeEnum] = None) -> List[Lesson]:
+    query = db.query(Lesson)
+    if lesson_type:
+        query = query.filter(Lesson.type == lesson_type)
+    return query.order_by(Lesson.topic_id, Lesson.order_index, Lesson.id).all()
+
+
 def get_lesson_by_id(db: Session, lesson_id: int) -> Optional[Lesson]:
     return db.query(Lesson).filter(Lesson.id == lesson_id).first()
 
@@ -53,6 +60,8 @@ def create_lesson_content(db: Session, lesson_id: int, content_in: LessonContent
     content = LessonContent(
         lesson_id=lesson_id,
         target_text=content_in.target_text,
+        task_guidance=content_in.task_guidance,
+        sample_text=content_in.sample_text,
         ipa_guide=content_in.ipa_guide,
         hint_translation=content_in.hint_translation,
         audio_url=content_in.audio_url

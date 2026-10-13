@@ -49,6 +49,11 @@ def create_new_lesson(
         raise HTTPException(status_code=404, detail="Topic ID không tồn tại.")
     return curriculum_service.create_lesson(db, lesson_in)
 
+@router.get("/lessons", response_model=List[LessonResponse], summary="Danh sách bài học, lọc theo kỹ năng")
+def list_lessons(type: Optional[LessonTypeEnum] = Query(None), db: Session = Depends(get_db)):
+    return curriculum_service.get_lessons(db, lesson_type=type)
+
+
 @router.get("/lessons/{lesson_id}", response_model=LessonDetailResponse, summary="Lấy chi tiết bài học kèm các câu mẫu")
 def get_lesson_detail(
     lesson_id: int,

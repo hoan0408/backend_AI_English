@@ -1,4 +1,5 @@
 from fastapi import APIRouter
+from app.api.v1.endpoints import learning
 from app.api.v1.endpoints import (
     health,
     auth,
@@ -13,6 +14,7 @@ from app.api.v1.endpoints import (
 )
 
 api_router = APIRouter()
+api_router.include_router(learning.router, prefix="/learning", tags=["Learning Journey"])
 
 # 1. Health & Database
 api_router.include_router(health.router, prefix="/health", tags=["Health Check & Database"])

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text, inspect
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import OperationalError, TimeoutError as DatabaseTimeoutError
 from app.core.database import get_db, engine
 from app.core.config import settings
 from app.schemas.health import HealthResponse, DatabaseStatusResponse
@@ -38,9 +39,12 @@ def check_db_health(db: Session = Depends(get_db)):
             tables=tables,
             message="Kết nối MySQL Aiven Cloud thành công!"
         )
-    except Exception as e:
+    except (OperationalError, DatabaseTimeoutError):
+        # Let the database dependency return the same 503 used by other endpoints.
+        raise
+    except Exception:
         raise HTTPException(
             status_code=500,
-            detail=f"Lỗi kết nối cơ sở dữ liệu: {str(e)}"
+            detail="Không kiểm tra được trạng thái cơ sở dữ liệu."
         )
 

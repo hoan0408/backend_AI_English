@@ -9,10 +9,15 @@ from app.services import auth_service, writing_service
 
 router = APIRouter()
 
+def writing_metadata(record):
+    data = record.errors_json if isinstance(record.errors_json, dict) else {}
+    return {name: data.get(name, 'unknown' if name != 'task_feedback' else None)
+            for name in ('assessment_method', 'task_type', 'task_feedback')}
+
 @router.post("/evaluate", response_model=WritingResultResponse, summary="Chấm & Sửa lỗi bài viết (GEC & IELTS)")
 def evaluate_essay(
     request: WritingSubmitRequest,
-    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
+    current_user: User = Depends(auth_service.get_current_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -27,13 +32,13 @@ def evaluate_essay(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Bài viết không được để trống (nhập trường 'original_text' hoặc 'content')."
         )
-    user_id = current_user.id if current_user else 1
-    return writing_service.analyze_and_save_writing(
-        db=db,
-        user_id=user_id,
-        original_text=text_to_eval,
-        lesson_id=request.lesson_id
-    )
+    try:
+        return writing_service.analyze_and_save_writing(
+            db=db, user_id=current_user.id, original_text=text_to_eval,
+            lesson_id=request.lesson_id, prompt=request.prompt
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 @router.get("/history", response_model=List[WritingResultResponse], summary="Lịch sử các bài viết đã nộp")
 def get_writing_history(
@@ -59,7 +64,8 @@ def get_writing_history(
             original_text=r.original_text,
             corrected_text=r.corrected_text,
             overall_score=r.overall_score,
-            estimated_band=r.estimated_band or "N/A",
+            estimated_band=r.estimated_band,
+            **writing_metadata(r),
             errors=errors,
             vocabulary_suggestions=suggestions,
             created_at=r.created_at
@@ -92,7 +98,8 @@ def get_writing_detail(
         original_text=record.original_text,
         corrected_text=record.corrected_text,
         overall_score=record.overall_score,
-        estimated_band=record.estimated_band or "N/A",
+        estimated_band=record.estimated_band,
+        **writing_metadata(record),
         errors=errors,
         vocabulary_suggestions=suggestions,
         created_at=record.created_at
