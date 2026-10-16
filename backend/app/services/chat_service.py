@@ -16,44 +16,139 @@ from app.schemas.chat import (
 )
 
 SCENARIO_VOICES: Dict[str, str] = {
-    "job_interview": "en-US-AriaNeural",       # Nữ phỏng vấn viên chuyên nghiệp
-    "hotel_checkin": "en-US-JennyNeural",      # Nữ lễ tân khách sạn
-    "restaurant_order": "en-US-GuyNeural",     # Nam bồi bàn
-    "daily_smalltalk": "en-US-ChristopherNeural" # Nam bạn thân bản xứ
+    # Work & Tech
+    "job_interview": "en-US-AriaNeural",          # Nữ phỏng vấn viên chuyên nghiệp
+    "tech_interview": "en-US-GuyNeural",          # Nam kỹ sư trưởng phỏng vấn
+    "business_meeting": "en-US-AriaNeural",       # Nữ quản lý dự án
+    # Travel & Living
+    "hotel_checkin": "en-US-JennyNeural",         # Nữ lễ tân khách sạn
+    "restaurant_order": "en-US-GuyNeural",        # Nam bồi bàn
+    "airport_customs": "en-US-ChristopherNeural", # Nam nhân viên hải quan sân bay
+    "shopping_store": "en-US-JennyNeural",        # Nữ nhân viên bán hàng
+    # Daily & Social
+    "daily_smalltalk": "en-US-ChristopherNeural", # Nam bạn thân bản xứ
+    "coffee_shop": "en-US-JennyNeural",           # Nữ barista quán cà phê
+    "asking_directions": "en-US-GuyNeural",       # Nam người qua đường
+    # Academic & Life
+    "ielts_speaking": "en-US-AriaNeural",         # Nữ giám khảo IELTS
+    "doctor_clinic": "en-US-GuyNeural"            # Nam bác sĩ đa khoa
 }
 
 SCENARIOS: Dict[str, ScenarioItem] = {
-    "job_interview": ScenarioItem(
-        id="job_interview",
-        title="Job Interview (Phỏng vấn xin việc)",
-        description="Đóng vai ứng viên trả lời các câu hỏi phỏng vấn tiếng Anh từ nhà tuyển dụng.",
-        bot_role="Interviewer (Nhà tuyển dụng chuyên nghiệp)",
-        user_role="Candidate (Ứng viên)",
-        starter_message="Hello and welcome! Thank you for taking the time to speak with me today. Could you please introduce yourself and tell me a bit about your background?"
-    ),
-    "hotel_checkin": ScenarioItem(
-        id="hotel_checkin",
-        title="Hotel Check-in & Inquiries (Khách sạn & Đặt phòng)",
-        description="Thực hành giao tiếp với lễ tân khách sạn để nhận phòng và hỏi các tiện ích.",
-        bot_role="Hotel Receptionist (Lễ tân khách sạn)",
-        user_role="Guest (Khách lưu trú)",
-        starter_message="Good afternoon, welcome to Grand Palace Hotel! How may I assist you with your reservation today?"
-    ),
-    "restaurant_order": ScenarioItem(
-        id="restaurant_order",
-        title="Ordering at a Restaurant (Gọi món tại nhà hàng)",
-        description="Luyện tập đặt bàn, chọn món ăn và đồ uống tại một nhà hàng Âu.",
-        bot_role="Waiter (Bồi bàn thân thiện)",
-        user_role="Customer (Khách hàng)",
-        starter_message="Good evening! Welcome to Bistro Paris. Would you like to start with something to drink or see our dinner specials?"
-    ),
+    # 1. Daily & Social
     "daily_smalltalk": ScenarioItem(
         id="daily_smalltalk",
         title="Casual Small Talk with a Friend (Hội thoại bạn bè thường ngày)",
         description="Trò chuyện thân mật về sở thích, thời tiết và kế hoạch cuối tuần.",
         bot_role="Native English Friend (Bạn người bản xứ)",
         user_role="Learner (Người học)",
-        starter_message="Hey there! How has your week been going so far? Anything exciting planned for the weekend?"
+        starter_message="Hey there! How has your week been going so far? Anything exciting planned for the weekend?",
+        category="daily"
+    ),
+    "coffee_shop": ScenarioItem(
+        id="coffee_shop",
+        title="Ordering at a Coffee Shop (Gọi cà phê & Đồ uống)",
+        description="Thực hành gọi đồ uống, chọn kích cỡ, loại sữa và bánh ngọt tại quán cà phê phong cách Âu Mỹ.",
+        bot_role="Barista (Nhân viên pha chế)",
+        user_role="Customer (Khách hàng)",
+        starter_message="Hi there! Welcome to The Daily Roast. What can I get started for you today?",
+        category="daily"
+    ),
+    "asking_directions": ScenarioItem(
+        id="asking_directions",
+        title="Asking for Directions (Hỏi đường phố & Đi lại)",
+        description="Luyện hỏi đường đến ga tàu điện, bảo tàng và hiểu các chỉ dẫn rẽ trái, phải, đi thẳng.",
+        bot_role="Local Pedestrian (Người dân địa phương nhiệt tình)",
+        user_role="Lost Tourist (Du khách lạc đường)",
+        starter_message="Excuse me, you look like you might need some help finding your way. Where are you heading?",
+        category="daily"
+    ),
+
+    # 2. Travel & Hospitality
+    "hotel_checkin": ScenarioItem(
+        id="hotel_checkin",
+        title="Hotel Check-in & Inquiries (Khách sạn & Đặt phòng)",
+        description="Thực hành giao tiếp với lễ tân khách sạn để nhận phòng, hỏi pass Wi-Fi và tiện ích hồ bơi.",
+        bot_role="Hotel Receptionist (Lễ tân khách sạn)",
+        user_role="Guest (Khách lưu trú)",
+        starter_message="Good afternoon, welcome to Grand Palace Hotel! How may I assist you with your reservation today?",
+        category="travel"
+    ),
+    "restaurant_order": ScenarioItem(
+        id="restaurant_order",
+        title="Ordering at a Restaurant (Gọi món tại nhà hàng)",
+        description="Luyện tập đặt bàn, chọn món khai vị, món chính, đồ uống và yêu cầu thanh toán hóa đơn.",
+        bot_role="Waiter (Bồi bàn thân thiện)",
+        user_role="Customer (Khách hàng)",
+        starter_message="Good evening! Welcome to Bistro Paris. Would you like to start with something to drink or see our dinner specials?",
+        category="travel"
+    ),
+    "airport_customs": ScenarioItem(
+        id="airport_customs",
+        title="Airport Check-in & Customs (Sân bay & Hải quan)",
+        description="Đóng vai hành khách làm thủ tục ký gửi hành lý, nhận vé máy bay và trả lời câu hỏi xuất nhập cảnh.",
+        bot_role="Customs & Check-in Officer (Nhân viên sân bay & hải quan)",
+        user_role="Passenger (Hành khách)",
+        starter_message="Good day. May I see your passport and flight booking confirmation, please? Where are you traveling today?",
+        category="travel"
+    ),
+    "shopping_store": ScenarioItem(
+        id="shopping_store",
+        title="Shopping & Returning Items (Mua sắm & Đổi đồ)",
+        description="Hỏi giá, tìm size vừa vặn, thử đồ và thương lượng chính sách đổi trả tại cửa hàng thời trang.",
+        bot_role="Store Associate (Nhân viên tư vấn bán hàng)",
+        user_role="Shopper (Người mua sắm)",
+        starter_message="Hello! Looking for anything in particular today? We have a special promotion on all summer jackets.",
+        category="travel"
+    ),
+
+    # 3. Work & Career
+    "job_interview": ScenarioItem(
+        id="job_interview",
+        title="Job Interview (Phỏng vấn xin việc tổng quát)",
+        description="Đóng vai ứng viên trả lời các câu hỏi phỏng vấn tiếng Anh về kinh nghiệm, điểm mạnh và điểm yếu.",
+        bot_role="Interviewer (Nhà tuyển dụng chuyên nghiệp)",
+        user_role="Candidate (Ứng viên)",
+        starter_message="Hello and welcome! Thank you for taking the time to speak with me today. Could you please introduce yourself and tell me a bit about your background?",
+        category="work"
+    ),
+    "tech_interview": ScenarioItem(
+        id="tech_interview",
+        title="Tech & Software Engineer Interview (Phỏng vấn IT / Lập trình viên)",
+        description="Thực hành phỏng vấn kỹ thuật: chia sẻ về tech stack (Python, FastAPI, Vue.js), kinh nghiệm dự án và cách giải quyết bài toán kiến trúc.",
+        bot_role="Tech Lead / Engineering Manager (Trưởng nhóm kỹ thuật)",
+        user_role="Software Engineer (Lập trình viên)",
+        starter_message="Hi! Great to connect with you. I see you have experience building web systems. Could you tell me about the most challenging project you've worked on recently?",
+        category="work"
+    ),
+    "business_meeting": ScenarioItem(
+        id="business_meeting",
+        title="Project Meeting & Updates (Họp báo cáo tiến độ dự án)",
+        description="Thảo luận công việc với đồng nghiệp quốc tế, cập nhật deadline, phân công nhiệm vụ và nêu khó khăn.",
+        bot_role="Project Manager (Quản lý dự án quốc tế)",
+        user_role="Team Member (Thành viên nhóm)",
+        starter_message="Hi everyone, thanks for joining today's standup. Let's do a quick round: could you share what you accomplished yesterday and what's on your plate today?",
+        category="work"
+    ),
+
+    # 4. Academic & Health
+    "ielts_speaking": ScenarioItem(
+        id="ielts_speaking",
+        title="IELTS Speaking Mock Test (Luyện thi nói IELTS Part 2 & 3)",
+        description="Luyện phản xạ thi IELTS với giám khảo bản xứ: nhận đề bài thuyết trình và trả lời các câu hỏi đào sâu tư duy.",
+        bot_role="IELTS Examiner (Giám khảo khảo thí IELTS)",
+        user_role="IELTS Test Taker (Thí sinh thi IELTS)",
+        starter_message="Good morning. Welcome to the IELTS Speaking test. In this part, I'd like to ask you some questions about your hometown and daily habits. Are you ready?",
+        category="academic"
+    ),
+    "doctor_clinic": ScenarioItem(
+        id="doctor_clinic",
+        title="Doctor & Clinic Visit (Khám bệnh & Hỏi triệu chứng)",
+        description="Mô tả các triệu chứng mệt mỏi, đau đầu, dị ứng và nhận lời khuyên kê đơn từ bác sĩ.",
+        bot_role="Doctor (Bác sĩ phòng khám)",
+        user_role="Patient (Bệnh nhân)",
+        starter_message="Hello there. Please have a seat. What brings you into the clinic today? How have you been feeling?",
+        category="academic"
     )
 }
 
@@ -76,14 +171,17 @@ def generate_custom_scenario(topic: str) -> ScenarioItem:
     
     fallback_item = ScenarioItem(
         id=f"custom_{uuid.uuid4().hex[:8]}",
-        title=f"Custom Topic: {cleaned_topic[:80]}",
+        title=f"Custom: {cleaned_topic[:80]}",
         description=f"Thực hành giao tiếp tiếng Anh theo chủ đề: {cleaned_topic}",
         bot_role=f"A native English speaker knowledgeable about {cleaned_topic}",
         user_role="English Learner",
-        starter_message=f"Hello! I'm excited to talk with you about {cleaned_topic}. What would you like to discuss first?"
+        starter_message=f"Hello! I'm excited to talk with you about {cleaned_topic}. What would you like to discuss first?",
+        category="custom"
     )
     
     if not client:
+        SCENARIOS[fallback_item.id] = fallback_item
+        SCENARIO_VOICES[fallback_item.id] = "en-US-JennyNeural"
         return fallback_item
         
     try:
@@ -120,17 +218,23 @@ def generate_custom_scenario(topic: str) -> ScenarioItem:
                 raw_text = raw_text.rsplit("\n", 1)[0]
             data = json.loads(raw_text.strip())
             
-            return ScenarioItem(
+            created_item = ScenarioItem(
                 id=f"custom_{uuid.uuid4().hex[:8]}",
                 title=data.get("title", f"Custom: {cleaned_topic[:60]}"),
                 description=data.get("description", f"Thực hành giao tiếp tiếng Anh theo chủ đề: {cleaned_topic}"),
                 bot_role=data.get("bot_role", "Native English Speaker"),
                 user_role=data.get("user_role", "English Learner"),
-                starter_message=data.get("starter_message", f"Hello! Let's talk about {cleaned_topic}.")
+                starter_message=data.get("starter_message", f"Hello! Let's talk about {cleaned_topic}."),
+                category="custom"
             )
+            SCENARIOS[created_item.id] = created_item
+            SCENARIO_VOICES[created_item.id] = "en-US-JennyNeural"
+            return created_item
     except Exception as e:
         print(f"[Warning] Failed to generate custom scenario with Gemini: {e}")
         
+    SCENARIOS[fallback_item.id] = fallback_item
+    SCENARIO_VOICES[fallback_item.id] = "en-US-JennyNeural"
     return fallback_item
 
 def get_scenario_for_conversation(scenario_title: str) -> Tuple[ScenarioItem, str]:

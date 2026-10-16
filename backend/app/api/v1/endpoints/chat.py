@@ -6,6 +6,7 @@ from app.models.user import User
 from app.models.chat import Conversation, ChatMessage
 from app.schemas.chat import (
     ScenarioItem,
+    CustomScenarioGenerateRequest,
     ConversationStartRequest,
     ConversationResponse,
     ConversationDetailResponse,
@@ -26,6 +27,11 @@ def list_scenarios():
 def create_scenario(scenario: ScenarioItem):
     """Thêm kịch bản đóng vai mới vào danh sách hệ thống"""
     return chat_service.add_custom_scenario(scenario)
+
+@router.post("/scenarios/generate", response_model=ScenarioItem, status_code=status.HTTP_201_CREATED, summary="AI tự động tạo kịch bản đóng vai từ chủ đề người dùng yêu cầu")
+def generate_scenario(req: CustomScenarioGenerateRequest):
+    """Tự động sinh tiêu đề, vai trò nhân vật và câu mở đầu theo bất kỳ chủ đề tự do nào bằng AI"""
+    return chat_service.generate_custom_scenario(req.topic)
 
 @router.post("/conversations", response_model=ConversationDetailResponse, status_code=status.HTTP_201_CREATED, summary="Bắt đầu phiên hội thoại đóng vai mới (Kèm giọng nói mở đầu của Bot)")
 @router.post("/start", response_model=ConversationDetailResponse, status_code=status.HTTP_201_CREATED, summary="Bắt đầu phiên hội thoại đóng vai mới (Alias)")

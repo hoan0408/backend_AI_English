@@ -10,6 +10,10 @@ class ScenarioItem(BaseModel):
     bot_role: str
     user_role: str
     starter_message: str
+    category: Optional[str] = "daily"
+
+class CustomScenarioGenerateRequest(BaseModel):
+    topic: str
 
 class ConversationStartRequest(BaseModel):
     scenario_id: Optional[str] = "custom"
