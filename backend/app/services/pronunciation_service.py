@@ -177,16 +177,24 @@ def analyze_and_save_pronunciation(
         detected_words = []
 
     # 3. Kiểm tra độ khớp giữa câu người dùng đọc và câu mẫu (Sentence Match Check)
-    clean_target_words = re.findall(r"[a-zA-Z']+", target_text.lower())
-    clean_user_words = re.findall(r"[a-zA-Z']+", raw_user_text.lower()) if raw_user_text else []
+    clean_target_words = re.findall(r"\b\w+\b", target_text.lower())
+    clean_user_words = re.findall(r"\b\w+\b", raw_user_text.lower()) if raw_user_text else []
     
     t_set = set(clean_target_words)
     u_set = set(clean_user_words)
-    overlap = len(t_set.intersection(u_set)) / max(1, len(t_set))
+    common_words = t_set.intersection(u_set)
+    overlap = len(common_words) / max(1, len(t_set))
 
-    # Nếu người dùng đọc một câu hoàn toàn khác (nói câu khác hoặc nói tiếng Việt)
-    if clean_user_words and overlap < 0.25 and len(clean_user_words) >= 2:
-        is_sentence_mismatch = True
+    # Nếu người dùng có nói nhưng không khớp câu mẫu:
+    # 1. Không trùng bất kỳ từ nào (overlap == 0)
+    # 2. Hoặc trùng quá ít (< 30% số từ) đối với câu có từ 3 từ trở lên
+    if clean_user_words:
+        if len(common_words) == 0:
+            is_sentence_mismatch = True
+        elif len(clean_target_words) >= 3 and overlap < 0.3:
+            is_sentence_mismatch = True
+        else:
+            is_sentence_mismatch = False
     else:
         is_sentence_mismatch = False
 
