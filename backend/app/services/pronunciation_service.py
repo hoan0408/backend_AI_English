@@ -33,7 +33,7 @@ def get_whisper_model():
     global _whisper_model
     if _whisper_model is None:
         from faster_whisper import WhisperModel
-        _whisper_model = WhisperModel("base.en", device="cpu", compute_type="int8")
+        _whisper_model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
     return _whisper_model
 
 def get_g2p_model() -> G2p:
@@ -116,35 +116,21 @@ def transcribe_speech(audio_path: str) -> Tuple[str, List[Dict[str, Any]]]:
         except Exception as e:
             print(f"[Warning] Không thể kết nối Colab GPU ({e}), chuyển sang dùng Whisper Local...")
 
-    # Chạy Whisper Local làm phương án dự phòng
+    # Chạy Whisper Local siêu tốc (< 0.2s: greedy search beam_size=1, word_timestamps=False)
     model = get_whisper_model()
     segments, info = model.transcribe(
         audio_path,
-        beam_size=5,
+        beam_size=1,
+        best_of=1,
         language="en",
         temperature=0.0,
-        vad_filter=True,
-        vad_parameters=dict(min_silence_duration_ms=400),
-        word_timestamps=True,
-        condition_on_previous_text=False,
-        no_speech_threshold=0.6,
-        compression_ratio_threshold=2.4
+        vad_filter=False,
+        word_timestamps=False,
+        condition_on_previous_text=False
     )
-    transcribed_segments = list(segments)
-    raw_user_text = " ".join([seg.text.strip() for seg in transcribed_segments]).strip()
-    detected_words: List[Dict[str, Any]] = []
-    for seg in transcribed_segments:
-        if seg.words:
-            for w in seg.words:
-                cleaned_w = w.word.strip().translate(str.maketrans('', '', string.punctuation)).lower()
-                if cleaned_w:
-                    detected_words.append({
-                        "word": cleaned_w,
-                        "start": round(w.start, 2),
-                        "end": round(w.end, 2),
-                        "prob": round(float(w.probability), 2)
-                    })
-    return raw_user_text, detected_words
+    raw_user_text = " ".join([seg.text.strip() for seg in segments]).strip()
+    return raw_user_text, []
+
 
 def analyze_and_save_pronunciation(
     db: Session,
@@ -221,6 +207,7 @@ def analyze_and_save_pronunciation(
             f"Câu mẫu cần luyện tập là: \"{target_text}\". Hãy lắng nghe lại audio mẫu và thử lại nhé!"
         )
         incorrect_words = clean_target_words
+        coach_future = None
     else:
         # Người dùng ĐÃ đọc câu mẫu -> Chạy thuật toán chấm âm học GOP chuyên sâu
         try:
@@ -241,7 +228,7 @@ def analyze_and_save_pronunciation(
             if res.status != PronunciationStatusEnum.CORRECT
         ]
 
-        # Khởi chạy Gemini AI Coach trên background thread pool mà KHÔNG chặn endpoint
+        # Khởi chạy Gemini AI Coach trên thread pool chạy song song cùng lúc với DB commit
         executor = get_coach_executor()
         coach_future = executor.submit(
             generate_pronunciation_coach_feedback,
@@ -249,18 +236,6 @@ def analyze_and_save_pronunciation(
             transcribed_text=raw_user_text,
             incorrect_words=incorrect_words[:5]
         )
-
-        try:
-            ai_feedback = coach_future.result(timeout=2.5)
-        except Exception:
-            ai_feedback = None
-
-        if not ai_feedback or not ai_feedback.strip():
-            if not incorrect_words:
-                ai_feedback = "Bạn đã phát âm rất chuẩn xác và rõ ràng cả câu! Hãy tiếp tục duy trì phong độ nhé."
-            else:
-                missed = ", ".join([f'"{w}"' for w in incorrect_words[:3]])
-                ai_feedback = f"Bạn cần chú ý khẩu hình và âm đuôi cho các từ: {missed}. Hãy lắng nghe lại audio mẫu và thử lại nhé!"
 
     # Dọn dẹp file tạm nếu đã tạo file tiền xử lý riêng
     if proc_audio_path != audio_path and os.path.exists(proc_audio_path):
@@ -271,6 +246,7 @@ def analyze_and_save_pronunciation(
     t2 = time.time()
 
     # Lưu Database MySQL trên luồng chính trong 1 transaction duy nhất (cascade relationship)
+    # (Trong khi MySQL commit qua mạng Aiven, Gemini đang sinh feedback song song)
     session_record = PracticeSession(
         user_id=user_id,
         lesson_id=lesson_id,
@@ -295,6 +271,21 @@ def analyze_and_save_pronunciation(
     db.add(session_record)
     db.commit()
     db.refresh(session_record)
+
+    # Thu nhận kết quả AI feedback (chờ tối đa 1.5s phần thời gian còn lại)
+    if not is_sentence_mismatch and coach_future is not None:
+        try:
+            ai_feedback = coach_future.result(timeout=1.5)
+        except Exception:
+            ai_feedback = None
+
+        if not ai_feedback or not ai_feedback.strip():
+            if not incorrect_words:
+                ai_feedback = "Bạn đã phát âm rất chuẩn xác và rõ ràng cả câu! Hãy tiếp tục duy trì phong độ nhé."
+            else:
+                missed = ", ".join([f'"{w}"' for w in incorrect_words[:3]])
+                ai_feedback = f"Bạn cần chú ý khẩu hình và âm đuôi cho các từ: {missed}. Hãy lắng nghe lại audio mẫu và thử lại nhé!"
+
 
     t4 = time.time()
     print(f"[Analyze Timing] Audio: {t1-t0:.2f}s | GOP+STT: {t2-t1:.2f}s | DB+Coach: {t4-t2:.2f}s | TOTAL: {t4-t0:.2f}s")
