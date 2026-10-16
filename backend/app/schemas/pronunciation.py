@@ -27,6 +27,7 @@ class PronunciationAnalysisResponse(BaseModel):
     lesson_id: Optional[int] = None
     target_text: str
     transcribed_text: str
+    audio_user_url: Optional[str] = None
     overall_score: float
     average_pitch: float
     ai_feedback: Optional[str] = None

@@ -1,4 +1,5 @@
 import os
+import re
 import string
 import time
 import functools
@@ -168,40 +169,98 @@ def analyze_and_save_pronunciation(
     proc_audio_path, average_pitch = preprocess_audio_and_pitch(audio_path)
     t1 = time.time()
 
-    # 2. Tính điểm âm học chi tiết từng âm vị với thuật toán GOP & Meta MMS Forced Alignment
+    # 2. Nhận diện giọng nói (ASR) để biết chính xác người dùng đã nói gì
     try:
-        word_results, overall_score = compute_gop_pronunciation(
-            audio_path=proc_audio_path,
-            target_text=target_text,
-            word_to_ipa_fn=word_to_ipa
+        raw_user_text, detected_words = transcribe_speech(proc_audio_path)
+    except Exception as e:
+        raw_user_text = ""
+        detected_words = []
+
+    # 3. Kiểm tra độ khớp giữa câu người dùng đọc và câu mẫu (Sentence Match Check)
+    clean_target_words = re.findall(r"[a-zA-Z']+", target_text.lower())
+    clean_user_words = re.findall(r"[a-zA-Z']+", raw_user_text.lower()) if raw_user_text else []
+    
+    t_set = set(clean_target_words)
+    u_set = set(clean_user_words)
+    overlap = len(t_set.intersection(u_set)) / max(1, len(t_set))
+
+    # Nếu người dùng đọc một câu hoàn toàn khác (nói câu khác hoặc nói tiếng Việt)
+    if clean_user_words and overlap < 0.25 and len(clean_user_words) >= 2:
+        is_sentence_mismatch = True
+    else:
+        is_sentence_mismatch = False
+
+    if is_sentence_mismatch:
+        # Trường hợp đọc sai hoàn toàn câu mẫu
+        word_results = [
+            PronunciationWordResult(
+                word=w,
+                target_ipa=word_to_ipa(w),
+                user_ipa=None,
+                score=0.0,
+                status=PronunciationStatusEnum.INCORRECT,
+                color="#ef4444",
+                error_type="Đọc sai câu mẫu hoặc đọc câu khác",
+                start_time=None,
+                end_time=None,
+                phonemes=[]
+            )
+            for w in clean_target_words
+        ]
+        overall_score = 0.0
+        ai_feedback = (
+            f"Hệ thống nghe được bạn đọc: \"{raw_user_text}\". Có vẻ bạn đã đọc nhầm câu khác hoặc phát âm chưa đúng câu mẫu. "
+            f"Câu mẫu cần luyện tập là: \"{target_text}\". Hãy lắng nghe lại audio mẫu và thử lại nhé!"
         )
-    finally:
-        # Dọn dẹp file tạm nếu đã tạo file tiền xử lý riêng
-        if proc_audio_path != audio_path and os.path.exists(proc_audio_path):
-            try:
-                os.remove(proc_audio_path)
-            except Exception:
-                pass
+        incorrect_words = clean_target_words
+    else:
+        # Người dùng ĐÃ đọc câu mẫu -> Chạy thuật toán chấm âm học GOP chuyên sâu
+        try:
+            word_results, overall_score = compute_gop_pronunciation(
+                audio_path=proc_audio_path,
+                target_text=target_text,
+                word_to_ipa_fn=word_to_ipa
+            )
+        finally:
+            pass
+
+        if not raw_user_text or not raw_user_text.strip():
+            spoken = [w.word for w in word_results if w.start_time is not None and w.error_type != "Bỏ sót hoặc chưa phát âm từ này"]
+            raw_user_text = " ".join(spoken) if spoken else target_text
+
+        incorrect_words = [
+            res.word for res in word_results
+            if res.status != PronunciationStatusEnum.CORRECT
+        ]
+
+        # Khởi chạy Gemini AI Coach trên background thread pool mà KHÔNG chặn endpoint
+        executor = get_coach_executor()
+        coach_future = executor.submit(
+            generate_pronunciation_coach_feedback,
+            target_text=target_text,
+            transcribed_text=raw_user_text,
+            incorrect_words=incorrect_words[:5]
+        )
+
+        try:
+            ai_feedback = coach_future.result(timeout=2.5)
+        except Exception:
+            ai_feedback = None
+
+        if not ai_feedback or not ai_feedback.strip():
+            if not incorrect_words:
+                ai_feedback = "Bạn đã phát âm rất chuẩn xác và rõ ràng cả câu! Hãy tiếp tục duy trì phong độ nhé."
+            else:
+                missed = ", ".join([f'"{w}"' for w in incorrect_words[:3]])
+                ai_feedback = f"Bạn cần chú ý khẩu hình và âm đuôi cho các từ: {missed}. Hãy lắng nghe lại audio mẫu và thử lại nhé!"
+
+    # Dọn dẹp file tạm nếu đã tạo file tiền xử lý riêng
+    if proc_audio_path != audio_path and os.path.exists(proc_audio_path):
+        try:
+            os.remove(proc_audio_path)
+        except Exception:
+            pass
     t2 = time.time()
-
-    spoken = [w.word for w in word_results if w.start_time is not None and w.error_type != "Bỏ sót hoặc chưa phát âm từ này"]
-    raw_user_text = " ".join(spoken) if spoken else target_text
-    t3 = time.time()
-
-    # 5. Chạy song song: Lưu Database MySQL và Gọi Gemini Coach Feedback
-    incorrect_words = [
-        res.word for res in word_results
-        if res.status != PronunciationStatusEnum.CORRECT
-    ]
-
-    # Khởi chạy Gemini AI Coach trên background thread pool mà KHÔNG chặn endpoint
-    executor = get_coach_executor()
-    coach_future = executor.submit(
-        generate_pronunciation_coach_feedback,
-        target_text=target_text,
-        transcribed_text=raw_user_text,
-        incorrect_words=incorrect_words[:5]
-    )
 
     # Lưu Database MySQL trên luồng chính trong 1 transaction duy nhất (cascade relationship)
     session_record = PracticeSession(
@@ -229,21 +288,8 @@ def analyze_and_save_pronunciation(
     db.commit()
     db.refresh(session_record)
 
-    # Thu nhận kết quả AI feedback (chờ tối đa 2.5s để đảm bảo phản hồi tức thì dưới 3s)
-    try:
-        ai_feedback = coach_future.result(timeout=2.5)
-    except Exception:
-        ai_feedback = None
-
-    if not ai_feedback or not ai_feedback.strip():
-        if not incorrect_words:
-            ai_feedback = "Bạn đã phát âm rất chuẩn xác và rõ ràng cả câu! Hãy tiếp tục duy trì phong độ nhé."
-        else:
-            missed = ", ".join([f'"{w}"' for w in incorrect_words[:3]])
-            ai_feedback = f"Bạn cần chú ý khẩu hình và âm đuôi cho các từ: {missed}. Hãy lắng nghe lại audio mẫu và thử lại nhé!"
-
     t4 = time.time()
-    print(f"[Analyze Timing] Audio: {t1-t0:.2f}s | STT: {t2-t1:.2f}s | G2P: {t3-t2:.2f}s | DB+Coach: {t4-t3:.2f}s | TOTAL: {t4-t0:.2f}s")
+    print(f"[Analyze Timing] Audio: {t1-t0:.2f}s | GOP+STT: {t2-t1:.2f}s | DB+Coach: {t4-t2:.2f}s | TOTAL: {t4-t0:.2f}s")
 
     return PronunciationAnalysisResponse(
         session_id=session_record.id,
@@ -251,6 +297,7 @@ def analyze_and_save_pronunciation(
         lesson_id=lesson_id,
         target_text=target_text,
         transcribed_text=raw_user_text,
+        audio_user_url=audio_user_url,
         overall_score=overall_score,
         average_pitch=average_pitch,
         ai_feedback=ai_feedback,

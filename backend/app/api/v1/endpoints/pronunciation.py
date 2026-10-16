@@ -39,21 +39,29 @@ async def analyze_pronunciation(
         if lesson_exists:
             actual_lesson_id = lesson_id
 
-    # Lưu file tạm thời để Whisper & Librosa đọc
+    # Lưu file ghi âm của học viên vào static/audio/recordings/ để học viên có thể nghe lại bài nói của mình
+    import uuid
+    backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    upload_dir = os.path.join(backend_dir, "static", "audio", "recordings")
+    os.makedirs(upload_dir, exist_ok=True)
     suffix = os.path.splitext(audio_file.filename)[1] if audio_file.filename else ".wav"
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
-        shutil.copyfileobj(audio_file.file, temp_file)
-        temp_path = temp_file.name
+    rec_filename = f"user_rec_{uuid.uuid4().hex[:12]}{suffix}"
+    rec_filepath = os.path.join(upload_dir, rec_filename)
+
+    with open(rec_filepath, "wb") as f:
+        shutil.copyfileobj(audio_file.file, f)
+
+    audio_user_url = f"/static/audio/recordings/{rec_filename}"
 
     user_id = current_user.id if current_user else 1
     try:
         analysis = pronunciation_service.analyze_and_save_pronunciation(
             db=db,
             user_id=user_id,
-            audio_path=temp_path,
+            audio_path=rec_filepath,
             target_text=target_text,
             lesson_id=actual_lesson_id,
-            audio_user_url=None
+            audio_user_url=audio_user_url
         )
         return analysis
     except Exception as e:
@@ -61,13 +69,6 @@ async def analyze_pronunciation(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Lỗi trong quá trình phân tích phát âm: {str(e)}"
         )
-    finally:
-        # Xóa file tạm thời sau khi xử lý xong
-        if os.path.exists(temp_path):
-            try:
-                os.remove(temp_path)
-            except Exception:
-                pass
 
 @router.get("/sessions/{session_id}", response_model=PracticeSessionResponse, summary="Xem chi tiết kết quả một phiên luyện nói")
 def get_practice_session(
