@@ -76,8 +76,8 @@ def preprocess_audio_and_pitch(input_path: str, output_path: Optional[str] = Non
             threshold = 0.01 * peak
             non_silent = np.where(np.abs(y) > threshold)[0]
             if len(non_silent) > 0:
-                s_idx = max(0, non_silent[0] - int(sr * 0.1))  # Giữ 100ms đệm đầu
-                e_idx = min(len(y), non_silent[-1] + int(sr * 0.1))  # Giữ 100ms đệm đuôi
+                s_idx = max(0, non_silent[0] - int(sr * 0.25))  # Giữ 250ms đệm đầu tránh mất âm gió đầu
+                e_idx = min(len(y), non_silent[-1] + int(sr * 0.25))  # Giữ 250ms đệm đuôi tránh mất âm đuôi
                 y = y[s_idx:e_idx]
 
         # 3. Chuẩn hóa biên độ âm lượng

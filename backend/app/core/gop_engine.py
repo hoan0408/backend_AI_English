@@ -45,7 +45,70 @@ def calibrate_probability_to_score(prob: float) -> float:
     val = (prob ** 0.35) * 100.0
     return round(min(100.0, max(0.0, val)), 1)
 
-ENDING_CONSONANTS = set("bcdfghjklmnpqrstvwxyz")
+DIGRAPHS = [
+    'th', 'sh', 'ch', 'wh', 'ph', 'ck', 'ng',
+    'ea', 'ee', 'oo', 'ou', 'ai', 'ay', 'oa', 'ie'
+]
+VOWELS = set("aeiouy")
+TRUE_ENDING_CONSONANTS = set("stkpdzxb")
+
+def adjust_phonetic_char_scores(word: str, raw_scores: List[float]) -> Tuple[List[float], Optional[str]]:
+    """
+    Điều chỉnh điểm số ký tự theo đúng đặc thù ngữ âm tiếng Anh (English Phonetics):
+    1. Xử lý các cặp chữ ghép (Digraphs: th, sh, ch, wh, ea, ee, ou, ng...) -> gán điểm chung của cả cụm
+    2. Bỏ qua chữ 'e' câm ở cuối từ (leave, please, here, live, make, have...) -> không kéo tụt điểm từ
+    3. Xử lý ký tự 'c' phát âm là /k/ (can, cup, cat)
+    4. Xử lý đại từ nhân xưng 'i' nói lướt trong connected speech
+    5. Bắt chính xác lỗi nuốt âm đuôi thực tế (/s/, /t/, /d/, /k/...)
+    """
+    n = len(word)
+    scores = list(raw_scores)
+    flagged_error = None
+
+    if n == 0 or not scores:
+        return scores, None
+
+    # 1. Điều chỉnh cặp chữ ghép (Digraphs)
+    for dg in DIGRAPHS:
+        idx = 0
+        while True:
+            pos = word.find(dg, idx)
+            if pos == -1 or pos + 1 >= n:
+                break
+            combined = max(scores[pos], scores[pos + 1])
+            scores[pos] = combined
+            scores[pos + 1] = combined
+            idx = pos + 2
+
+    # 2. Xử lý chữ 'e' câm ở cuối từ (leave, please, here, live, have, white...)
+    if n >= 3 and word.endswith('e') and word[-2] not in VOWELS:
+        vowel_scores = [scores[j] for j in range(n - 1) if word[j] in VOWELS]
+        best_vowel = max(vowel_scores) if vowel_scores else scores[-2]
+        scores[-1] = best_vowel
+
+    # 3. Xử lý chữ 'c' đầu từ phát âm là /k/ (can, cup, cat)
+    if word.startswith('c') and n >= 2:
+        if scores[0] < 45.0 and scores[1] >= 55.0:
+            scores[0] = max(scores[0], scores[1] * 0.85)
+
+    # 4. Kiểm tra đại từ nhân xưng 'i' trong connected speech ("Can I have", "while I live")
+    if word == 'i' and scores[0] >= 25.0:
+        scores[0] = max(scores[0], 75.0)
+
+    # 5. Kiểm tra lỗi âm đuôi thực sự (True Ending Consonants)
+    # Không kiểm tra 'g' trong đuôi '-ing' vì -ing là âm mũi /ŋ/, không có âm bật /g/
+    if word[-1] in TRUE_ENDING_CONSONANTS and not word.endswith('ing'):
+        ending_char = word[-1]
+        ending_score = scores[-1]
+        if ending_score < 45.0:
+            flagged_error = f"Thiếu hoặc nuốt âm đuôi '/{ending_char}/'"
+    elif n >= 3 and word.endswith('e') and word[-2] in TRUE_ENDING_CONSONANTS and word[-2] in "sztd":
+        ending_char = word[-2]
+        ending_score = scores[-2]
+        if ending_score < 45.0:
+            flagged_error = f"Thiếu hoặc nuốt âm đuôi '/{ending_char}/'"
+
+    return scores, flagged_error
 
 def compute_gop_pronunciation(
     audio_path: str,
@@ -57,9 +120,8 @@ def compute_gop_pronunciation(
     kết hợp Meta MMS Forced Alignment:
     1. Bắt chính xác thời gian và độ chuẩn của từng chữ cái / âm vị
     2. Bắt lỗi nuốt âm đuôi (/s/, /t/, /d/, /ed/, /k/, /z/, /p/...)
-    3. Trả về điểm chi tiết từng ký tự để Frontend tô màu
+    3. Điều chỉnh các quy tắc âm câm và chữ ghép tiếng Anh để phản ánh đúng thực tế
     """
-    # 1. Trích xuất danh sách từ mục tiêu
     raw_words = re.findall(r"[a-zA-Z']+", target_text.lower())
     if not raw_words:
         return [], 0.0
@@ -109,7 +171,7 @@ def compute_gop_pronunciation(
             target_ipa = word_to_ipa_fn(orig_word) if word_to_ipa_fn else None
             spans = token_spans[i] if i < len(token_spans) else []
 
-            # Nếu từ không có span (người dùng nuốt hoặc bỏ qua từ này)
+            # Nếu từ không có span (hoàn toàn không tìm thấy trong audio)
             if not spans:
                 word_results.append(PronunciationWordResult(
                     word=orig_word,
@@ -125,40 +187,32 @@ def compute_gop_pronunciation(
                 ))
                 continue
 
-            # Tính điểm cho từng ký tự / âm vị trong từ
+            # Tính điểm thô cho từng ký tự
+            raw_scores = [calibrate_probability_to_score(s.score) for s in spans]
+
+            # Áp dụng quy tắc ngữ âm tiếng Anh (xử lý âm câm & chữ ghép digraphs)
+            adj_scores, flagged_error = adjust_phonetic_char_scores(clean_word, raw_scores)
+
             char_results: List[PhonemeResult] = []
-            char_scores = []
-            flagged_error = None
-
-            for char, span in zip(clean_word, spans):
-                c_score = calibrate_probability_to_score(span.score)
-                char_scores.append(c_score)
-
-                if c_score >= 70.0:
+            for char, score in zip(clean_word, adj_scores):
+                if score >= 65.0:
                     c_status = "CORRECT"
-                elif c_score >= 45.0:
+                elif score >= 40.0:
                     c_status = "WEAK"
                 else:
                     c_status = "INCORRECT"
 
                 char_results.append(PhonemeResult(
                     char=char,
-                    score=c_score,
+                    score=score,
                     status=c_status
                 ))
 
             # Tính điểm trung bình của từ
-            word_score = round(sum(char_scores) / max(1, len(char_scores)), 1)
+            word_score = round(sum(adj_scores) / max(1, len(adj_scores)), 1)
             total_earned_score += word_score
 
-            # Kiểm tra âm đuôi (Ending Consonants: s, t, d, k, p, z...)
-            if len(clean_word) > 1 and clean_word[-1] in ENDING_CONSONANTS:
-                ending_char = clean_word[-1]
-                ending_score = char_scores[-1]
-                if ending_score < 45.0:
-                    flagged_error = f"Thiếu hoặc nuốt âm đuôi '/{ending_char}/'"
-
-            # Nếu không bị lỗi âm đuôi, kiểm tra xem có âm giữa nào quá kém không
+            # Kiểm tra âm vị giữa nếu có âm quá kém (< 35) mà chưa bị lỗi âm đuôi
             if not flagged_error:
                 for cr in char_results:
                     if cr.status == "INCORRECT" and cr.score < 35.0:
@@ -166,10 +220,10 @@ def compute_gop_pronunciation(
                         break
 
             # Xác định trạng thái và màu sắc của từ
-            if word_score >= 70.0 and not flagged_error:
+            if word_score >= 65.0 and not flagged_error:
                 status = PronunciationStatusEnum.CORRECT
                 color = "#22c55e" # Xanh lá
-            elif word_score >= 45.0:
+            elif word_score >= 40.0:
                 status = PronunciationStatusEnum.WEAK
                 color = "#f59e0b" # Vàng
                 if not flagged_error:

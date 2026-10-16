@@ -184,7 +184,7 @@ def analyze_and_save_pronunciation(
                 pass
     t2 = time.time()
 
-    spoken = [w.word for w in word_results if w.status != PronunciationStatusEnum.INCORRECT]
+    spoken = [w.word for w in word_results if w.start_time is not None and w.error_type != "Bỏ sót hoặc chưa phát âm từ này"]
     raw_user_text = " ".join(spoken) if spoken else target_text
     t3 = time.time()
 
