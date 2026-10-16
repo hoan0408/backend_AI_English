@@ -33,7 +33,7 @@ def get_whisper_model():
     global _whisper_model
     if _whisper_model is None:
         from faster_whisper import WhisperModel
-        _whisper_model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
+        _whisper_model = WhisperModel("base.en", device="cpu", compute_type="int8")
     return _whisper_model
 
 def get_g2p_model() -> G2p:
@@ -92,7 +92,7 @@ def extract_average_pitch(audio_path: str) -> float:
         print(f"[Warning] Không thể trích xuất pitch: {e}")
         return 0.0
 
-def transcribe_speech(audio_path: str) -> Tuple[str, List[Dict[str, Any]]]:
+def transcribe_speech(audio_path: str, target_text: Optional[str] = None) -> Tuple[str, List[Dict[str, Any]]]:
     """
     Nhận diện giọng nói tiếng Anh:
     1. Ưu tiên gửi sang Colab GPU Server (WHISPER_COLAB_URL) nếu được cấu hình -> Xử lý siêu tốc ~0.3s.
@@ -116,8 +116,9 @@ def transcribe_speech(audio_path: str) -> Tuple[str, List[Dict[str, Any]]]:
         except Exception as e:
             print(f"[Warning] Không thể kết nối Colab GPU ({e}), chuyển sang dùng Whisper Local...")
 
-    # Chạy Whisper Local siêu tốc (< 0.2s: greedy search beam_size=1, word_timestamps=False)
+    # Chạy Whisper Local siêu tốc (< 0.1s: greedy search beam_size=1, word_timestamps=False, initial_prompt)
     model = get_whisper_model()
+    prompt = f"The speaker is reading: {target_text}" if target_text else None
     segments, info = model.transcribe(
         audio_path,
         beam_size=1,
@@ -126,7 +127,8 @@ def transcribe_speech(audio_path: str) -> Tuple[str, List[Dict[str, Any]]]:
         temperature=0.0,
         vad_filter=False,
         word_timestamps=False,
-        condition_on_previous_text=False
+        condition_on_previous_text=False,
+        initial_prompt=prompt
     )
     raw_user_text = " ".join([seg.text.strip() for seg in segments]).strip()
     return raw_user_text, []
@@ -157,7 +159,7 @@ def analyze_and_save_pronunciation(
 
     # 2. Nhận diện giọng nói (ASR) để biết chính xác người dùng đã nói gì
     try:
-        raw_user_text, detected_words = transcribe_speech(proc_audio_path)
+        raw_user_text, detected_words = transcribe_speech(proc_audio_path, target_text=target_text)
     except Exception as e:
         raw_user_text = ""
         detected_words = []
