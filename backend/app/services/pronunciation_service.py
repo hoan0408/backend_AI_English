@@ -8,16 +8,16 @@ import requests
 import numpy as np
 import librosa
 
-from faster_whisper import WhisperModel
 from g2p_en import G2p
 from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.audio_utils import preprocess_audio, preprocess_audio_and_pitch, calculate_phoneme_similarity
+from app.core.gop_engine import compute_gop_pronunciation
 from app.models.practice import PracticeSession, PronunciationResult, PronunciationStatusEnum
 from app.schemas.pronunciation import PronunciationWordResult, PronunciationAnalysisResponse
 
-# Lazy load models để tiết kiệm tài nguyên khi khởi động
-_whisper_model: Optional[WhisperModel] = None
+# Lazy load WhisperModel inside function to prevent DLL conflicts with PyTorch CUDA
+_whisper_model = None
 _g2p_model: Optional[G2p] = None
 _gemini_coach_client = None
 _coach_executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
@@ -28,9 +28,10 @@ def get_coach_executor() -> concurrent.futures.ThreadPoolExecutor:
         _coach_executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
     return _coach_executor
 
-def get_whisper_model() -> WhisperModel:
+def get_whisper_model():
     global _whisper_model
     if _whisper_model is None:
+        from faster_whisper import WhisperModel
         _whisper_model = WhisperModel("base.en", device="cpu", compute_type="int8")
     return _whisper_model
 
@@ -102,7 +103,7 @@ def transcribe_speech(audio_path: str) -> Tuple[str, List[Dict[str, Any]]]:
             transcribe_endpoint = f"{colab_url}/transcribe"
             with open(audio_path, "rb") as f:
                 files = {"audio_file": (os.path.basename(audio_path), f, "audio/wav")}
-                resp = requests.post(transcribe_endpoint, files=files, timeout=15)
+                resp = requests.post(transcribe_endpoint, files=files, timeout=(1.5, 2.5))
             if resp.status_code == 200:
                 data = resp.json()
                 raw_text = data.get("transcribed_text", "").strip()
@@ -167,9 +168,13 @@ def analyze_and_save_pronunciation(
     proc_audio_path, average_pitch = preprocess_audio_and_pitch(audio_path)
     t1 = time.time()
 
-    # 2. Nhận diện giọng nói với Whisper (Colab GPU hoặc Local)
+    # 2. Tính điểm âm học chi tiết từng âm vị với thuật toán GOP & Meta MMS Forced Alignment
     try:
-        raw_user_text, detected_words = transcribe_speech(proc_audio_path)
+        word_results, overall_score = compute_gop_pronunciation(
+            audio_path=proc_audio_path,
+            target_text=target_text,
+            word_to_ipa_fn=word_to_ipa
+        )
     finally:
         # Dọn dẹp file tạm nếu đã tạo file tiền xử lý riêng
         if proc_audio_path != audio_path and os.path.exists(proc_audio_path):
@@ -179,76 +184,8 @@ def analyze_and_save_pronunciation(
                 pass
     t2 = time.time()
 
-    clean_target_text = target_text.translate(str.maketrans('', '', string.punctuation)).lower()
-    target_words = clean_target_text.split()
-
-    # 3. Phân tích đối chiếu từng từ theo âm vị và xác suất
-    word_results: List[PronunciationWordResult] = []
-    earned_score_points = 0.0
-
-    for i, word in enumerate(target_words):
-        target_ipa = word_to_ipa(word)
-        user_spoken_word = detected_words[i]["word"] if i < len(detected_words) else None
-        timing = detected_words[i] if i < len(detected_words) else {}
-        start_time = timing.get("start")
-        end_time = timing.get("end")
-        confidence = timing.get("prob", 0.0)
-
-        # Trường hợp 1: Trùng khớp chính xác từ tại vị trí i
-        if user_spoken_word == word:
-            user_ipa = target_ipa
-            if confidence >= 0.70:
-                status = PronunciationStatusEnum.CORRECT
-                color = "#22c55e" # Xanh lá
-                error_type = None
-                earned_score_points += 1.0
-            else:
-                status = PronunciationStatusEnum.WEAK
-                color = "#f59e0b" # Vàng
-                error_type = f"Phát âm chưa tự tin hoặc âm gió yếu (Độ tin cậy: {int(confidence*100)}%)"
-                earned_score_points += 0.65
-
-        # Trường hợp 2: Khác từ, tiến hành so khớp âm vị học (Phoneme Similarity)
-        elif user_spoken_word:
-            user_ipa = word_to_ipa(user_spoken_word)
-            sim = calculate_phoneme_similarity(target_ipa, user_ipa)
-
-            if sim >= 0.65:
-                status = PronunciationStatusEnum.WEAK
-                color = "#f59e0b" # Vàng
-                error_type = f"Phát âm lệch âm vị (Khớp âm: {int(sim*100)}%)"
-                earned_score_points += (sim * 0.8)
-            elif word in [dw["word"] for dw in detected_words]:
-                status = PronunciationStatusEnum.CORRECT
-                color = "#22c55e"
-                error_type = None
-                earned_score_points += 1.0
-            else:
-                status = PronunciationStatusEnum.INCORRECT
-                color = "#ef4444" # Đỏ
-                error_type = "Sai âm hoặc nhầm từ"
-
-        # Trường hợp 3: Người nói bị thiếu từ / nuốt từ
-        else:
-            user_ipa = "N/A"
-            status = PronunciationStatusEnum.INCORRECT
-            color = "#ef4444"
-            error_type = "Bỏ sót hoặc chưa phát âm từ này"
-
-        word_results.append(PronunciationWordResult(
-            word=word,
-            target_ipa=target_ipa,
-            user_ipa=user_ipa,
-            status=status,
-            color=color,
-            error_type=error_type,
-            start_time=start_time,
-            end_time=end_time
-        ))
-
-    # 4. Tính điểm tổng quan chính xác (Overall Score: 0 -> 100)
-    total_target_words = len(target_words)
-    overall_score = round((earned_score_points / total_target_words * 100), 1) if total_target_words > 0 else 0.0
+    spoken = [w.word for w in word_results if w.status != PronunciationStatusEnum.INCORRECT]
+    raw_user_text = " ".join(spoken) if spoken else target_text
     t3 = time.time()
 
     # 5. Chạy song song: Lưu Database MySQL và Gọi Gemini Coach Feedback
