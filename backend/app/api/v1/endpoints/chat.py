@@ -56,7 +56,7 @@ def create_conversation(
         scenario_title=conv.scenario_title,
         fluency_score=conv.fluency_score,
         created_at=conv.created_at,
-        messages=[ChatMessageResponse.model_validate(m) for m in messages]
+        messages=[chat_service.to_chat_message_response(m) for m in messages]
     )
 
 @router.get("/conversations", response_model=List[ConversationResponse], summary="Danh sách các phiên hội thoại của học viên")
@@ -94,7 +94,7 @@ def get_conversation_detail(
         scenario_title=conv.scenario_title,
         fluency_score=conv.fluency_score,
         created_at=conv.created_at,
-        messages=[ChatMessageResponse.model_validate(m) for m in messages]
+        messages=[chat_service.to_chat_message_response(m) for m in messages]
     )
 
 @router.post("/conversations/{id}/messages", response_model=ChatMessageResponse, summary="Gửi tin nhắn văn bản & nhận phản hồi âm thanh từ AI Bot")

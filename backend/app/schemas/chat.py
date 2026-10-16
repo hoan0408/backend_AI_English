@@ -23,12 +23,23 @@ class ChatMessageSendRequest(BaseModel):
     message_text: str
     audio_url: Optional[str] = None
 
+class ChatMessageFeedback(BaseModel):
+    needs_improvement: bool = False
+    original_phrase: str = ""
+    recommended_phrase: str = ""
+    explanation: str = ""
+
 class ChatMessageResponse(BaseModel):
     id: int
     conversation_id: int
     sender: ChatSenderEnum
     message_text: str
     audio_url: Optional[str] = None
+    feedback_json: Optional[str] = None
+    feedback: Optional[ChatMessageFeedback] = None
+    translation_vi: Optional[str] = None
+    suggested_answer: Optional[str] = None
+    user_feedback: Optional[ChatMessageFeedback] = None
     created_at: Optional[datetime] = None
 
     class Config:

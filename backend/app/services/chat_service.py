@@ -2,6 +2,8 @@ import os
 import uuid
 import asyncio
 import random
+import json
+import re
 from typing import List, Dict, Any, Optional, Tuple
 from sqlalchemy.orm import Session
 import edge_tts
@@ -11,6 +13,7 @@ from app.models.chat import Conversation, ChatMessage, ChatSenderEnum
 from app.schemas.chat import (
     ScenarioItem,
     ChatMessageResponse,
+    ChatMessageFeedback,
     ConversationDetailResponse,
     ChatVoiceTurnResponse
 )
@@ -281,9 +284,142 @@ def get_gemini_client():
         _gemini_client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
     return _gemini_client
 
-def generate_bot_reply(scenario: ScenarioItem, conversation_history: List[ChatMessage], latest_user_msg: str) -> str:
-    """Sinh phản hồi từ AI Bot siêu tốc qua Gemini Flash Lite (dưới 1 giây)"""
-    # 1. Sử dụng Google Gemini nếu có GEMINI_API_KEY
+def to_chat_message_response(msg: ChatMessage, user_feedback: Optional[Dict[str, Any]] = None) -> ChatMessageResponse:
+    """Chuyển đổi ChatMessage DB Model sang ChatMessageResponse Pydantic kèm bóc tách feedback & translation"""
+    res = ChatMessageResponse(
+        id=msg.id,
+        conversation_id=msg.conversation_id,
+        sender=msg.sender,
+        message_text=msg.message_text,
+        audio_url=msg.audio_url,
+        feedback_json=getattr(msg, "feedback_json", None),
+        created_at=msg.created_at
+    )
+    fb_raw = getattr(msg, "feedback_json", None)
+    if fb_raw:
+        try:
+            data = json.loads(fb_raw)
+            if msg.sender in (ChatSenderEnum.user, "user"):
+                res.feedback = ChatMessageFeedback(
+                    needs_improvement=data.get("needs_improvement", False),
+                    original_phrase=data.get("original_phrase", msg.message_text),
+                    recommended_phrase=data.get("recommended_phrase", msg.message_text),
+                    explanation=data.get("explanation", "")
+                )
+            else:
+                res.translation_vi = data.get("translation_vi")
+                res.suggested_answer = data.get("suggested_answer")
+        except Exception:
+            pass
+
+    if user_feedback:
+        res.user_feedback = ChatMessageFeedback(
+            needs_improvement=user_feedback.get("needs_improvement", False),
+            original_phrase=user_feedback.get("original_phrase", ""),
+            recommended_phrase=user_feedback.get("recommended_phrase", ""),
+            explanation=user_feedback.get("explanation", "")
+        )
+    return res
+
+STARTER_META: Dict[str, Dict[str, str]] = {
+    "daily_smalltalk": {
+        "translation_vi": "Chào bạn! Tuần này của bạn thế nào rồi? Có kế hoạch gì thú vị cho cuối tuần chưa?",
+        "suggested_answer": "My week has been going great! I'm planning to relax with friends this weekend."
+    },
+    "coffee_shop": {
+        "translation_vi": "Xin chào! Chào mừng đến với The Daily Roast. Hôm nay tôi có thể lấy đồ uống gì cho bạn?",
+        "suggested_answer": "Hi! Could I please get an iced latte with oat milk?"
+    },
+    "asking_directions": {
+        "translation_vi": "Xin lỗi, trông bạn có vẻ đang cần tìm đường. Bạn đang muốn đi đến đâu?",
+        "suggested_answer": "Excuse me, could you tell me how to get to the central train station?"
+    },
+    "hotel_checkin": {
+        "translation_vi": "Xin chào buổi chiều, chào mừng đến với Grand Palace Hotel! Tôi có thể hỗ trợ thủ tục đặt phòng của bạn thế nào?",
+        "suggested_answer": "Hi! I have a reservation under the name John Smith."
+    },
+    "restaurant_order": {
+        "translation_vi": "Xin chào buổi tối! Chào mừng đến với Bistro Paris. Bạn muốn dùng chút đồ uống trước hay xem thực đơn đặc biệt?",
+        "suggested_answer": "Good evening! I'd love a glass of sparkling water, and then we're ready to order."
+    },
+    "airport_customs": {
+        "translation_vi": "Xin chào. Vui lòng cho tôi xem hộ chiếu và xác nhận đặt vé máy bay của bạn. Hôm nay bạn bay đến đâu?",
+        "suggested_answer": "Here is my passport and booking. I'm traveling to London for a vacation."
+    },
+    "shopping_store": {
+        "translation_vi": "Xin chào! Chào mừng bạn. Tôi có thể giúp bạn tìm thứ gì hôm nay không?",
+        "suggested_answer": "Hi, I'm looking for a warm jacket in size medium."
+    }
+}
+
+def fallback_chat_turn_intelligence(scenario: ScenarioItem, conversation_history: List[ChatMessage], latest_user_msg: str) -> Dict[str, Any]:
+    user_lower = latest_user_msg.lower().strip()
+    words = user_lower.split()
+    word_count = len(words)
+
+    needs_improvement = False
+    original_phrase = latest_user_msg
+    recommended_phrase = latest_user_msg
+    explanation = "Câu trả lời tự nhiên, đúng ngữ pháp và phù hợp hoàn hảo với ngữ cảnh hội thoại!"
+
+    if user_lower in ["ok", "okay", "fine", "good", "yep", "yeah"]:
+        needs_improvement = True
+        recommended_phrase = "I'm okay, thank you."
+        explanation = "Để trả lời cho câu hỏi hỏi thăm, bạn nên dùng một câu hoàn chỉnh như \"I'm okay, thank you.\" thay vì chỉ nói cộc lốc một từ."
+    elif user_lower in ["how would", "how was", "how about", "what if"]:
+        needs_improvement = True
+        recommended_phrase = "How was it?"
+        explanation = f"'{latest_user_msg}' là câu chưa hoàn chỉnh và chưa rõ nghĩa trong ngữ cảnh này. Bạn nên nói đầy đủ như 'How was it?' (Nó thế nào?)."
+    elif word_count <= 2 and not user_lower.startswith(("hello", "hi", "good morning", "good evening", "goodbye", "bye", "thanks", "thank you")):
+        needs_improvement = True
+        recommended_phrase = f"I think {latest_user_msg}."
+        explanation = "Hãy luyện tập diễn đạt bằng một câu có đầy đủ chủ ngữ và vị ngữ để câu nói tự nhiên và trôi chảy hơn."
+    elif "ask me another question" in user_lower:
+        needs_improvement = False
+        recommended_phrase = "Ask me another question."
+        explanation = "Yêu cầu đổi câu hỏi rất rõ ràng và đúng ngữ pháp."
+    
+    # Bot reply
+    if "ask me another question" in user_lower or "another question" in user_lower:
+        bot_reply = "Okay! What is your favorite food or favorite dish?"
+        bot_translation_vi = "Được chứ! Món ăn hoặc nền ẩm thực yêu thích của bạn là gì?"
+        suggested_answer = "I like pizza very much because it is delicious."
+    elif scenario.id == "job_interview":
+        if "experience" in user_lower or "worked" in user_lower or "years" in user_lower:
+            bot_reply = "That's impressive experience! Could you describe a significant challenge you faced in that role and how you overcame it?"
+            bot_translation_vi = "Đó là kinh nghiệm rất ấn tượng! Bạn có thể mô tả một thử thách lớn bạn từng gặp và cách bạn vượt qua không?"
+            suggested_answer = "One big challenge was managing tight deadlines, so I prioritized tasks and communicated closely with the team."
+        else:
+            bot_reply = "Thank you for sharing that! What motivated you to apply for this particular position at our company?"
+            bot_translation_vi = "Cảm ơn bạn đã chia sẻ! Điều gì đã thúc đẩy bạn ứng tuyển vào vị trí này tại công ty chúng tôi?"
+            suggested_answer = "I was inspired by your company's innovative projects and strong culture."
+    elif scenario.id == "hotel_checkin":
+        bot_reply = "I found your reservation right here. Your room is on the 5th floor with a wonderful city view. Would you like breakfast included?"
+        bot_translation_vi = "Tôi đã tìm thấy thông tin đặt phòng của bạn. Phòng ở tầng 5 với tầm nhìn thành phố tuyệt đẹp. Bạn có muốn bao gồm bữa sáng không?"
+        suggested_answer = "Yes, please include breakfast for my stay."
+    elif scenario.id == "restaurant_order":
+        bot_reply = "Excellent choice. I will bring your drinks right away. Are you ready to order your main course now?"
+        bot_translation_vi = "Lựa chọn tuyệt vời. Tôi sẽ mang đồ uống lên ngay. Bạn đã sẵn sàng gọi món chính chưa?"
+        suggested_answer = "Yes, I would like to order the grilled salmon, please."
+    else:
+        bot_reply = "That's good! What did you do today?"
+        bot_translation_vi = "Thật tốt khi nghe điều đó! Hôm nay bạn đã làm những gì?"
+        suggested_answer = "I worked on my English studies and took a walk in the evening."
+
+    return {
+        "bot_reply": bot_reply,
+        "bot_translation_vi": bot_translation_vi,
+        "suggested_answer": suggested_answer,
+        "user_feedback": {
+            "needs_improvement": needs_improvement,
+            "original_phrase": original_phrase,
+            "recommended_phrase": recommended_phrase,
+            "explanation": explanation
+        }
+    }
+
+def generate_chat_turn_intelligence(scenario: ScenarioItem, conversation_history: List[ChatMessage], latest_user_msg: str) -> Dict[str, Any]:
+    """Sinh toàn bộ phản hồi hội thoại, bản dịch tiếng Việt, gợi ý câu trả lời và phân tích sư phạm lỗi câu trong 1 lần gọi Gemini"""
     client = get_gemini_client()
     if client:
         try:
@@ -292,8 +428,21 @@ def generate_bot_reply(scenario: ScenarioItem, conversation_history: List[ChatMe
             system_instruction = (
                 f"You are roleplaying as {scenario.bot_role} in an English learning session titled '{scenario.title}'. "
                 f"The user is playing the role of {scenario.user_role}. "
-                f"Respond naturally, concisely (1-2 sentences only), encouraging the learner to practice speaking English. "
-                f"Keep the dialogue engaging, friendly, and appropriate to the scenario."
+                "Analyze the user's latest English message for grammar, naturalness, and sentence completeness. "
+                "Then reply naturally in 1-2 spoken English sentences. "
+                "CRITICAL: If the user says 'Ask me another question', acknowledge politely and ask a fresh interesting question.\n"
+                "Return ONLY a valid JSON object with EXACTLY this structure:\n"
+                "{\n"
+                '  "bot_reply": "Your 1-2 sentence English response",\n'
+                '  "bot_translation_vi": "Bản dịch tiếng Việt chính xác của bot_reply",\n'
+                '  "suggested_answer": "Một câu trả lời tiếng Anh mẫu hoàn chỉnh và tự nhiên mà người học có thể dùng để trả lời bot_reply",\n'
+                '  "user_feedback": {\n'
+                '    "needs_improvement": true or false (true if incomplete like \'ok\', \'how would\', or contains grammar/word errors),\n'
+                '    "original_phrase": "câu hoặc cụm từ người dùng đã nói",\n'
+                '    "recommended_phrase": "câu tiếng Anh hoàn chỉnh, tự nhiên và đúng ngữ pháp nhất",\n'
+                '    "explanation": "Lời giải thích sư phạm ngắn gọn bằng tiếng Việt vì sao không nên nói như vậy và nên diễn đạt như thế nào cho chuẩn"\n'
+                "  }\n"
+                "}"
             )
             
             dialogue_lines = []
@@ -303,11 +452,12 @@ def generate_bot_reply(scenario: ScenarioItem, conversation_history: List[ChatMe
                 dialogue_lines.append(f"{sender_name}: {msg.message_text}")
             dialogue_lines.append(f"User: {latest_user_msg}")
             
-            full_prompt = f"{system_instruction}\n\nRecent Conversation:\n" + "\n".join(dialogue_lines) + f"\n\n{scenario.bot_role}:"
+            full_prompt = f"{system_instruction}\n\nRecent Conversation:\n" + "\n".join(dialogue_lines) + f"\n\nJSON Output:"
             
             config = types.GenerateContentConfig(
-                max_output_tokens=100,
-                temperature=0.7
+                max_output_tokens=350,
+                temperature=0.7,
+                response_mime_type="application/json"
             )
             
             for model_name in ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]:
@@ -318,74 +468,20 @@ def generate_bot_reply(scenario: ScenarioItem, conversation_history: List[ChatMe
                         config=config
                     )
                     if response and response.text and response.text.strip():
-                        return response.text.strip()
-                except Exception as m_err:
+                        raw_json = response.text.strip()
+                        if raw_json.startswith("```"):
+                            raw_json = re.sub(r"^```(?:json)?\s*", "", raw_json)
+                            raw_json = re.sub(r"\s*```$", "", raw_json)
+                        data = json.loads(raw_json)
+                        if "bot_reply" in data and "user_feedback" in data:
+                            return data
+                except Exception:
                     continue
         except Exception as e:
-            print(f"[Warning] Chatbot Gemini API failed: {e}")
+            print(f"[Warning] Chatbot intelligence Gemini API failed: {e}")
 
-
-    # 2. Sử dụng OpenAI nếu có OPENAI_API_KEY
-    if settings.OPENAI_API_KEY and settings.OPENAI_API_KEY.strip():
-        try:
-            from openai import OpenAI
-            client = OpenAI(api_key=settings.OPENAI_API_KEY)
-            
-            messages_payload = [
-                {
-                    "role": "system",
-                    "content": f"You are roleplaying as {scenario.bot_role} in a conversation titled '{scenario.title}'. "
-                               f"The user is playing the role of {scenario.user_role}. "
-                               f"Respond naturally, concisely (1-3 sentences), encouraging the learner to speak more English. "
-                               f"Keep the dialogue engaging and context-appropriate."
-                }
-            ]
-            for msg in conversation_history[-6:]:
-                sender_str = msg.sender.value if hasattr(msg.sender, "value") else str(msg.sender)
-                role = "assistant" if sender_str.lower() == "bot" else "user"
-                messages_payload.append({"role": role, "content": msg.message_text})
-                
-            messages_payload.append({"role": "user", "content": latest_user_msg})
-            
-            response = client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=messages_payload,
-                max_tokens=150,
-                temperature=0.7
-            )
-            return response.choices[0].message.content.strip()
-        except Exception as e:
-            print(f"[Warning] Chatbot OpenAI failed, using fallback: {e}")
-
-    # Fallback responses theo kịch bản thông minh
-    user_lower = latest_user_msg.lower()
-    if scenario.id == "job_interview":
-        if "experience" in user_lower or "worked" in user_lower or "years" in user_lower:
-            return "That's impressive experience! Could you describe a significant challenge you faced in that role and how you overcame it?"
-        elif "skills" in user_lower or "strength" in user_lower:
-            return "Those are valuable strengths. How do you see those skills contributing to our team's upcoming projects?"
-        else:
-            return "Thank you for sharing that! What motivated you to apply for this particular position at our company?"
-            
-    elif scenario.id == "hotel_checkin":
-        if "name" in user_lower or "booked" in user_lower or "reservation" in user_lower:
-            return "I found your reservation right here. Your room is on the 5th floor with a wonderful city view. Here is your keycard! Would you like breakfast included?"
-        else:
-            return "Certainly! May I please have your ID card or passport to complete the registration process?"
-            
-    elif scenario.id == "restaurant_order":
-        if "water" in user_lower or "coffee" in user_lower or "wine" in user_lower or "drink" in user_lower:
-            return "Excellent choice. I will bring your drinks right away. Are you ready to order your main course, or would you like a few more minutes?"
-        else:
-            return "Sounds delicious! Would you like any side dishes or appetizers to go with that?"
-            
-    else:
-        replies = [
-            "That sounds really interesting! Tell me more about what you like most about that.",
-            "I completely agree with you! How long have you been interested in that?",
-            "That's great! What are you planning to do next?"
-        ]
-        return random.choice(replies)
+    # Fallback nếu API gặp trục trặc
+    return fallback_chat_turn_intelligence(scenario, conversation_history, latest_user_msg)
 
 def get_chat_audio_dir() -> str:
     """Trả về đường dẫn tuyệt đối của thư mục static/audio/chat"""
@@ -467,11 +563,16 @@ def start_conversation(
 
     # Thêm tin nhắn khởi động từ Bot kèm giọng nói
     starter_audio_url = generate_bot_audio(starter, voice=voice)
+    starter_info = STARTER_META.get(scenario.id, {
+        "translation_vi": "Xin chào! Rất vui được gặp bạn hôm nay. Bạn cảm thấy thế nào?",
+        "suggested_answer": "Hello! It's nice to meet you. I'm doing great today!"
+    })
     bot_msg = ChatMessage(
         conversation_id=conversation.id,
         sender=ChatSenderEnum.bot,
         message_text=starter,
-        audio_url=starter_audio_url
+        audio_url=starter_audio_url,
+        feedback_json=json.dumps(starter_info, ensure_ascii=False)
     )
     db.add(bot_msg)
     db.commit()
@@ -515,8 +616,16 @@ def send_chat_message(
     conv.fluency_score = round((conv.fluency_score + new_fluency) / 2, 1)
     db.commit()
 
-    # 4. Sinh câu trả lời của AI Bot qua Gemini
-    bot_reply_text = generate_bot_reply(matched_scenario, history, message_text)
+    # 4. Sinh trí tuệ phản hồi & phân tích câu người dùng qua Gemini
+    intel = generate_chat_turn_intelligence(matched_scenario, history, message_text)
+    user_feedback = intel.get("user_feedback", {})
+    bot_reply_text = intel.get("bot_reply", "That's good! What did you do today?")
+    bot_translation_vi = intel.get("bot_translation_vi", "")
+    suggested_answer = intel.get("suggested_answer", "")
+
+    # Cập nhật feedback_json cho user_msg
+    user_msg.feedback_json = json.dumps(user_feedback, ensure_ascii=False)
+    db.commit()
 
     # 5. Sinh âm thanh giọng nói của Bot
     bot_audio_url = generate_bot_audio(bot_reply_text, voice=voice)
@@ -525,13 +634,17 @@ def send_chat_message(
         conversation_id=conv.id,
         sender=ChatSenderEnum.bot,
         message_text=bot_reply_text,
-        audio_url=bot_audio_url
+        audio_url=bot_audio_url,
+        feedback_json=json.dumps({
+            "translation_vi": bot_translation_vi,
+            "suggested_answer": suggested_answer
+        }, ensure_ascii=False)
     )
     db.add(bot_msg)
     db.commit()
     db.refresh(bot_msg)
 
-    return ChatMessageResponse.model_validate(bot_msg)
+    return to_chat_message_response(bot_msg, user_feedback=user_feedback)
 
 def send_chat_voice_message(
     db: Session,
@@ -544,7 +657,7 @@ def send_chat_voice_message(
     Xử lý hội thoại thoại (Voice-to-Voice):
     1. Lưu file âm thanh người dùng
     2. Nhận diện giọng nói sang văn bản với Whisper ASR
-    3. Sinh câu trả lời của AI Bot qua Gemini
+    3. Sinh câu trả lời của AI Bot qua Gemini kèm phân tích câu & gợi ý
     4. Sinh file âm thanh giọng nói của Bot qua Edge TTS
     5. Lưu và trả về cả 2 lượt nói (User & Bot) kèm âm thanh
     """
@@ -602,7 +715,7 @@ def send_chat_voice_message(
         ChatMessage.conversation_id == conv.id
     ).order_by(ChatMessage.created_at.asc()).all()
 
-    # 4. Tìm kịch bản tương ứng hoặc tạo kịch bản động từ scenario_title
+    # Tìm kịch bản tương ứng hoặc tạo kịch bản động từ scenario_title
     matched_scenario, voice = get_scenario_for_conversation(conv.scenario_title)
 
     # 5. Cập nhật điểm lưu loát
@@ -610,8 +723,15 @@ def send_chat_voice_message(
     conv.fluency_score = round((conv.fluency_score + new_fluency) / 2, 1)
     db.commit()
 
-    # 6. Sinh câu trả lời của AI Bot qua Gemini
-    bot_reply_text = generate_bot_reply(matched_scenario, history, transcribed_text)
+    # 6. Sinh trí tuệ phản hồi & phân tích câu người dùng qua Gemini
+    intel = generate_chat_turn_intelligence(matched_scenario, history, transcribed_text)
+    user_feedback = intel.get("user_feedback", {})
+    bot_reply_text = intel.get("bot_reply", "That's good! What did you do today?")
+    bot_translation_vi = intel.get("bot_translation_vi", "")
+    suggested_answer = intel.get("suggested_answer", "")
+
+    user_msg.feedback_json = json.dumps(user_feedback, ensure_ascii=False)
+    db.commit()
 
     # 7. Sinh âm thanh giọng nói của Bot qua Edge TTS
     bot_audio_url = generate_bot_audio(bot_reply_text, voice=voice)
@@ -620,7 +740,11 @@ def send_chat_voice_message(
         conversation_id=conv.id,
         sender=ChatSenderEnum.bot,
         message_text=bot_reply_text,
-        audio_url=bot_audio_url
+        audio_url=bot_audio_url,
+        feedback_json=json.dumps({
+            "translation_vi": bot_translation_vi,
+            "suggested_answer": suggested_answer
+        }, ensure_ascii=False)
     )
     db.add(bot_msg)
     db.commit()
@@ -628,8 +752,8 @@ def send_chat_voice_message(
 
     return ChatVoiceTurnResponse(
         conversation_id=conv.id,
-        user_message=ChatMessageResponse.model_validate(user_msg),
-        bot_message=ChatMessageResponse.model_validate(bot_msg),
+        user_message=to_chat_message_response(user_msg),
+        bot_message=to_chat_message_response(bot_msg, user_feedback=user_feedback),
         fluency_score=conv.fluency_score
     )
 

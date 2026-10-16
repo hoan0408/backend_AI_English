@@ -31,6 +31,7 @@ class ChatMessage(Base):
     )
     message_text = Column(Text, nullable=False)
     audio_url = Column(String(500), nullable=True)
+    feedback_json = Column(Text, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
 
     # Relationships
