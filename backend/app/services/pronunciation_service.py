@@ -131,6 +131,9 @@ def transcribe_speech(audio_path: str, target_text: Optional[str] = None) -> Tup
         initial_prompt=prompt
     )
     raw_user_text = " ".join([seg.text.strip() for seg in segments]).strip()
+    # Nếu âm thanh im lặng khiến Whisper lặp lại template của prompt
+    if raw_user_text.lower().rstrip(".") in ["the speaker is reading", "the speaker", "speaker reading"]:
+        raw_user_text = ""
     return raw_user_text, []
 
 
@@ -173,6 +176,7 @@ def analyze_and_save_pronunciation(
     common_words = t_set.intersection(u_set)
     overlap = len(common_words) / max(1, len(t_set))
 
+    is_silent = len(clean_user_words) == 0
     # Nếu người dùng có nói nhưng không khớp câu mẫu:
     # 1. Không trùng bất kỳ từ nào (overlap == 0)
     # 2. Hoặc trùng quá ít (< 30% số từ) đối với câu có từ 3 từ trở lên
@@ -186,8 +190,9 @@ def analyze_and_save_pronunciation(
     else:
         is_sentence_mismatch = False
 
-    if is_sentence_mismatch:
-        # Trường hợp đọc sai hoàn toàn câu mẫu
+    if is_sentence_mismatch or is_silent:
+        # Trường hợp đọc sai câu mẫu hoặc không có tiếng nói
+        error_msg = "Không phát hiện giọng nói hoặc âm thanh quá nhỏ" if is_silent else "Đọc sai câu mẫu hoặc đọc câu khác"
         word_results = [
             PronunciationWordResult(
                 word=w,
@@ -196,7 +201,7 @@ def analyze_and_save_pronunciation(
                 score=0.0,
                 status=PronunciationStatusEnum.INCORRECT,
                 color="#ef4444",
-                error_type="Đọc sai câu mẫu hoặc đọc câu khác",
+                error_type=error_msg,
                 start_time=None,
                 end_time=None,
                 phonemes=[]
@@ -204,10 +209,17 @@ def analyze_and_save_pronunciation(
             for w in clean_target_words
         ]
         overall_score = 0.0
-        ai_feedback = (
-            f"Hệ thống nghe được bạn đọc: \"{raw_user_text}\". Có vẻ bạn đã đọc nhầm câu khác hoặc phát âm chưa đúng câu mẫu. "
-            f"Câu mẫu cần luyện tập là: \"{target_text}\". Hãy lắng nghe lại audio mẫu và thử lại nhé!"
-        )
+        if is_silent:
+            raw_user_text = "(Không phát hiện giọng nói)"
+            ai_feedback = (
+                "Hệ thống chưa phát hiện được giọng nói rõ ràng từ bạn. "
+                f"Câu mẫu cần luyện tập là: \"{target_text}\". Hãy kiểm tra lại micro và đọc to, rõ ràng hơn nhé!"
+            )
+        else:
+            ai_feedback = (
+                f"Hệ thống nghe được bạn đọc: \"{raw_user_text}\". Có vẻ bạn đã đọc nhầm câu khác hoặc phát âm chưa đúng câu mẫu. "
+                f"Câu mẫu cần luyện tập là: \"{target_text}\". Hãy lắng nghe lại audio mẫu và thử lại nhé!"
+            )
         incorrect_words = clean_target_words
         coach_future = None
     else:
