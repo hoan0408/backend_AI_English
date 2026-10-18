@@ -19,6 +19,11 @@ class FlashcardResponse(FlashcardBase):
     id: int
     deck_id: int
     created_at: Optional[datetime] = None
+    status: Optional[str] = "LEARNING"
+    has_reminder: Optional[bool] = False
+    next_review_at: Optional[datetime] = None
+    last_reviewed_at: Optional[datetime] = None
+    box_level: Optional[int] = 1
 
     class Config:
         from_attributes = True

@@ -11,9 +11,12 @@ env/
 *.wav
 *.mp3
 *.m4a
+*.webm
+backend/app/static/audio/recordings/
 !backend/static/audio/lessons/*.mp3
 
-# Node / Frontend
+# Node / Frontend repo
+frontend/
 node_modules/
 dist/
 .next/

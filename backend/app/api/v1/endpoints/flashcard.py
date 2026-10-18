@@ -32,6 +32,10 @@ def save_word(card_in: FlashcardCreate, current_user: User = Depends(auth_servic
         deck = flashcard_service.create_deck(db, current_user.id, FlashcardDeckCreate(title="Từ đã lưu", is_public=False))
     existing = db.query(Flashcard).filter(Flashcard.deck_id == deck.id, func.lower(Flashcard.word) == word.lower()).first()
     if existing:
+        if not existing.ipa:
+            existing.ipa = flashcard_service.resolve_ipa(db, word, card_in.ipa)
+            db.commit()
+            db.refresh(existing)
         return existing
     return flashcard_service.add_card_to_deck(db, deck.id, card_in.model_copy(update={"word": word, "meaning": meaning}))
 
@@ -75,18 +79,46 @@ def add_card(
         raise HTTPException(status_code=404, detail="Không tìm thấy bộ thẻ Flashcard.")
     return flashcard_service.add_card_to_deck(db, deck_id=deck_id, card_in=card_in)
 
-@router.get("/review", response_model=List[FlashcardResponse], summary="Lấy danh sách thẻ cần ôn tập hôm nay (Spaced Repetition)")
+@router.get("/review", response_model=List[FlashcardResponse], summary="Lấy danh sách thẻ Flashcard (mặc định hiển thị tất cả thẻ)")
 def get_cards_for_review(
     deck_id: Optional[int] = Query(None, description="Lọc theo bộ thẻ cụ thể"),
+    all_cards: bool = Query(True, description="Lấy tất cả thẻ để người dùng luôn xem được"),
     current_user: User = Depends(auth_service.get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Áp dụng thuật toán Spaced Repetition (SRS Leitner Box):
-    Chỉ trả về các thẻ chưa học hoặc các thẻ đã đến thời điểm cần ôn tập lại.
+    Mặc định hiển thị tất cả thẻ trong bộ thẻ (kèm thông tin trạng thái nhắc nhở / đã thuộc).
+    Nếu all_cards=False thì chỉ lấy thẻ đến hạn ôn tập (Spaced Repetition).
     """
     user_id = current_user.id
-    return flashcard_service.get_cards_to_review(db, user_id=user_id, deck_id=deck_id)
+    return flashcard_service.get_cards_to_review(db, user_id=user_id, deck_id=deck_id, all_cards=all_cards)
+
+@router.post("/cards/{card_id}/reminder", response_model=UserFlashcardProgressResponse, summary="Đặt hoặc hủy lịch nhắc ôn lại cho thẻ Flashcard")
+def toggle_card_reminder(
+    card_id: int,
+    enable: Optional[bool] = Query(None, description="Bật/tắt nhắc ôn. Nếu None sẽ đảo trạng thái"),
+    current_user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db)
+):
+    user_id = current_user.id
+    card = db.get(Flashcard, card_id)
+    deck = db.get(FlashcardDeck, card.deck_id) if card else None
+    if not deck or (not deck.is_public and deck.user_id != user_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy thẻ Flashcard.")
+    return flashcard_service.toggle_card_reminder(db, user_id=user_id, flashcard_id=card_id, enable=enable)
+
+@router.post("/cards/{card_id}/master", response_model=UserFlashcardProgressResponse, summary="Đánh dấu thẻ đã thuộc (không làm biến mất thẻ)")
+def mark_card_mastered(
+    card_id: int,
+    current_user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db)
+):
+    user_id = current_user.id
+    card = db.get(Flashcard, card_id)
+    deck = db.get(FlashcardDeck, card.deck_id) if card else None
+    if not deck or (not deck.is_public and deck.user_id != user_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy thẻ Flashcard.")
+    return flashcard_service.mark_card_mastered(db, user_id=user_id, flashcard_id=card_id)
 
 @router.post("/cards/{card_id}/review", response_model=UserFlashcardProgressResponse, summary="Ghi nhận kết quả ôn tập một thẻ (Nhớ / Quên)")
 def submit_card_review(
