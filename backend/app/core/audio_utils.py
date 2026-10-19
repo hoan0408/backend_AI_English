@@ -110,6 +110,19 @@ def preprocess_audio(input_path: str, output_path: Optional[str] = None) -> str:
     return path
 
 
+def is_audio_silent(audio_path: str, energy_thresh: float = 0.015) -> bool:
+    """Kiểm tra file âm thanh có thực sự im lặng / không có tiếng nói hay không dựa vào năng lượng tín hiệu"""
+    try:
+        y, _ = load_audio_fast(audio_path)
+        if len(y) == 0:
+            return True
+        peak = float(np.max(np.abs(y)))
+        rms = float(np.sqrt(np.mean(y ** 2)))
+        return peak < energy_thresh and rms < 0.003
+    except Exception:
+        return False
+
+
 def levenshtein_distance(s1: List[str], s2: List[str]) -> int:
     """Tính khoảng cách Levenshtein giữa 2 danh sách âm vị hoặc ký tự"""
     m, n = len(s1), len(s2)

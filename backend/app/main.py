@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
-from app.core.paths import STATIC_DIR
+from app.core.paths import STATIC_DIR, RECORDINGS_DIR
 from app.api.v1.api import api_router
 
 def warm_up_ai_models():
@@ -52,6 +52,7 @@ app.include_router(api_router, prefix=settings.API_V1_STR)
 
 # Phục vụ file tĩnh (audio giọng mẫu bản xứ, icons...)
 os.makedirs(STATIC_DIR, exist_ok=True)
+os.makedirs(RECORDINGS_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 @app.get("/", tags=["Root"])

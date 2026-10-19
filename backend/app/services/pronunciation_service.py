@@ -6,13 +6,14 @@ import functools
 import concurrent.futures
 from typing import List, Dict, Any, Optional, Tuple
 import requests
+import difflib
 import numpy as np
 import librosa
 
 from g2p_en import G2p
 from sqlalchemy.orm import Session
 from app.core.config import settings
-from app.core.audio_utils import preprocess_audio, preprocess_audio_and_pitch, calculate_phoneme_similarity
+from app.core.audio_utils import preprocess_audio, preprocess_audio_and_pitch, calculate_phoneme_similarity, is_audio_silent
 from app.core.gop_engine import compute_gop_pronunciation
 from app.models.practice import PracticeSession, PronunciationResult, PronunciationStatusEnum
 from app.schemas.pronunciation import PronunciationWordResult, PronunciationAnalysisResponse
@@ -117,8 +118,10 @@ def transcribe_speech(audio_path: str, target_text: Optional[str] = None) -> Tup
             print(f"[Warning] Không thể kết nối Colab GPU ({e}), chuyển sang dùng Whisper Local...")
 
     # Chạy Whisper Local siêu tốc (< 0.1s: greedy search beam_size=1, word_timestamps=False, initial_prompt)
+    # Chạy Whisper Local siêu tốc (< 0.1s: greedy search beam_size=1, word_timestamps=False, initial_prompt)
     model = get_whisper_model()
-    prompt = f"The speaker is reading: {target_text}" if target_text else None
+    # Dùng target_text làm prompt tự nhiên để định hướng từ vựng (không dùng câu mẫu "The speaker is reading:")
+    clean_prompt = re.sub(r"^[A-Za-z0-9_\s]+:\s*", "", target_text).strip() if target_text else None
     segments, info = model.transcribe(
         audio_path,
         beam_size=1,
@@ -128,14 +131,135 @@ def transcribe_speech(audio_path: str, target_text: Optional[str] = None) -> Tup
         vad_filter=False,
         word_timestamps=False,
         condition_on_previous_text=False,
-        initial_prompt=prompt
+        initial_prompt=clean_prompt
     )
     raw_user_text = " ".join([seg.text.strip() for seg in segments]).strip()
-    # Nếu âm thanh im lặng khiến Whisper lặp lại template của prompt
-    if raw_user_text.lower().rstrip(".") in ["the speaker is reading", "the speaker", "speaker reading"]:
-        raw_user_text = ""
+    # Loại bỏ trường hợp Whisper bị lặp template hoặc tiền tố
+    raw_user_text = re.sub(r"^(the speaker is reading|the speaker|speaker reading)\s*:?\s*", "", raw_user_text, flags=re.IGNORECASE).strip()
     return raw_user_text, []
 
+
+def match_spoken_words(clean_target_words: List[str], clean_user_words: List[str]) -> List[int]:
+    """
+    Tìm vị trí các từ trong target_words mà người dùng thực tế đã phát âm (thông qua Whisper ASR).
+    Sử dụng thuật toán quy hoạch động (Dynamic Programming Alignment) với bonus liên tiếp và phạt khoảng trống,
+    để căn chỉnh tối ưu toàn cục (Global/Semi-Global Sequence Alignment).
+    Giải quyết triệt để lỗi nhảy cóc (lookahead skip) khi câu có các từ lặp lại (ví dụ 'me', 'to', 'the')
+    hoặc khi người dùng bỏ sót từ ở đầu/giữa câu.
+    """
+    n, m = len(clean_target_words), len(clean_user_words)
+    if n == 0 or m == 0:
+        return []
+
+    target_ipas = [word_to_ipa(w) for w in clean_target_words]
+    user_ipas = [word_to_ipa(w) for w in clean_user_words]
+
+    dp = [[-1e9] * (m + 1) for _ in range(n + 1)]
+    parent = [[None] * (m + 1) for _ in range(n + 1)]
+    dp[0][0] = 0.0
+
+    for i in range(1, n + 1):
+        dp[i][0] = dp[i - 1][0] - 0.5
+        parent[i][0] = (i - 1, 0, 'del_target')
+    for j in range(1, m + 1):
+        dp[0][j] = dp[0][j - 1] - 0.5
+        parent[0][j] = (0, j - 1, 'del_user')
+
+    for i in range(1, n + 1):
+        tw = clean_target_words[i - 1]
+        tipa = target_ipas[i - 1]
+        for j in range(1, m + 1):
+            uw = clean_user_words[j - 1]
+            uipa = user_ipas[j - 1]
+
+            if tw == uw:
+                sim = 1.0
+            else:
+                text_sim = difflib.SequenceMatcher(None, tw, uw).ratio()
+                if text_sim >= 0.6:
+                    sim = text_sim
+                else:
+                    phone_sim = calculate_phoneme_similarity(tipa, uipa)
+                    sim = max(text_sim, phone_sim)
+
+            # Khớp từ nếu tương đồng văn bản hoặc âm vị >= 0.55
+            if sim >= 0.55:
+                # Thưởng điểm nếu các từ khớp liên tiếp nhau (duy trì cụm từ tự nhiên)
+                bonus = 1.0 if (i > 1 and j > 1 and parent[i - 1][j - 1] and parent[i - 1][j - 1][2] == 'match') else 0.0
+                match_score = dp[i - 1][j - 1] + (3.0 * sim) + bonus
+                if match_score > dp[i][j]:
+                    dp[i][j] = match_score
+                    parent[i][j] = (i - 1, j - 1, 'match')
+
+            # Tùy chọn bỏ qua từ trong target (người dùng bỏ sót từ)
+            skip_target = dp[i - 1][j] - 0.5
+            if skip_target > dp[i][j]:
+                dp[i][j] = skip_target
+                parent[i][j] = (i - 1, j, 'del_target')
+
+            # Tùy chọn bỏ qua từ thừa của người dùng (từ đệm như um, uh)
+            skip_user = dp[i][j - 1] - 0.5
+            if skip_user > dp[i][j]:
+                dp[i][j] = skip_user
+                parent[i][j] = (i, j - 1, 'del_user')
+
+    # Truy vết kết quả
+    curr_i, curr_j = n, m
+    matched_target_indices = []
+    while curr_i > 0 or curr_j > 0:
+        p = parent[curr_i][curr_j]
+        if not p:
+            break
+        pi, pj, action = p
+        if action == 'match':
+            matched_target_indices.append(curr_i - 1)
+        curr_i, curr_j = pi, pj
+
+    matched_target_indices.reverse()
+    return matched_target_indices
+
+
+def save_practice_session_async(
+    user_id: int,
+    lesson_id: Optional[int],
+    target_text: str,
+    audio_user_url: Optional[str],
+    overall_score: float,
+    average_pitch: float,
+    word_results: List[PronunciationWordResult]
+):
+    """Lưu phiên luyện tập vào MySQL trong background thread để không chặn HTTP response của người dùng"""
+    from app.core.database import SessionLocal
+    db = SessionLocal()
+    try:
+        session_record = PracticeSession(
+            user_id=user_id,
+            lesson_id=lesson_id,
+            target_text=target_text,
+            audio_user_url=audio_user_url,
+            overall_score=overall_score,
+            average_pitch=average_pitch
+        )
+        session_record.pronunciation_results = [
+            PronunciationResult(
+                word=res.word,
+                target_ipa=res.target_ipa,
+                user_ipa=res.user_ipa,
+                status=res.status,
+                error_type=res.error_type,
+                audio_native_url=res.audio_native_url,
+                start_time=res.start_time,
+                end_time=res.end_time
+            )
+            for res in word_results
+        ]
+        db.add(session_record)
+        db.commit()
+    except Exception as e:
+        print(f"[Warning] Background DB save error: {e}")
+        db.rollback()
+    finally:
+        db.close()
 
 def analyze_and_save_pronunciation(
     db: Session,
@@ -148,51 +272,35 @@ def analyze_and_save_pronunciation(
     """
     Tiến hành phân tích toàn diện phát âm:
     1. Tiền xử lý chuẩn hóa âm thanh & trích xuất pitch F0 ngay trong RAM (< 0.05s)
-    2. ASR với Whisper GPU (Colab) hoặc Whisper Local (Greedy temp=0, VAD lọc nhiễu)
-    3. Trích xuất xác suất từ (word probability) và mốc thời gian
-    4. G2P IPA chuẩn (có LRU Cache) và tính độ tương đồng âm vị (Phoneme Similarity)
-    5. Đánh giá đa mức: Đạt chuẩn (Xanh), Cần cải thiện (Vàng), Sai/Thiếu (Đỏ)
-    6. Lưu MySQL (Bulk insert) và sinh Gemini Coach Feedback chạy song song (Parallel)
+    2. Chạy Whisper ASR để nhận diện chính xác các từ người dùng thực tế đã phát âm
+    3. Đối soát câu mẫu với Selective Forced Alignment:
+       - Nếu đọc sai/lạc đề hoàn toàn: đánh dấu đọc sai câu mẫu, score = 0.0
+       - Nếu đọc thiếu từ (bỏ sót): chỉ chạy Forced Aligner (MMS_FA) trên các từ thực tế đã phát âm,
+         các từ bị bỏ sót được gán điểm 0.0 rõ ràng mà không làm méo mó các từ đã đọc hoặc sinh lỗi âm vị giả
+       - Nếu đọc đầy đủ câu: chạy Forced Aligner trên toàn bộ câu
+    4. G2P IPA chuẩn và tính điểm âm vị GOP
+    5. Phản hồi sư phạm tức thì và lưu MySQL trong Background Thread
     """
     t0 = time.time()
+
+    # Chuẩn hóa target_text (loại bỏ tiền tố nhân vật như "Anna: ", "David: ")
+    clean_target_text = re.sub(r"^[A-Za-z0-9_\s]+:\s*", "", target_text).strip()
+    if not clean_target_text:
+        clean_target_text = target_text
+
+    raw_target_words = re.findall(r"[a-zA-Z']+", clean_target_text)
+    clean_target_words = [w.lower() for w in raw_target_words]
+    executor = get_coach_executor()
 
     # 1. Tiền xử lý âm thanh đầu vào & trích xuất pitch F0 siêu tốc trong RAM (< 0.05s)
     proc_audio_path, average_pitch = preprocess_audio_and_pitch(audio_path)
     t1 = time.time()
 
-    # 2. Nhận diện giọng nói (ASR) để biết chính xác người dùng đã nói gì
-    try:
-        raw_user_text, detected_words = transcribe_speech(proc_audio_path, target_text=target_text)
-    except Exception as e:
-        raw_user_text = ""
-        detected_words = []
+    # Kiểm tra năng lượng tín hiệu thực tế để phát hiện im lặng chính xác
+    audio_silent = is_audio_silent(proc_audio_path)
 
-    # 3. Kiểm tra độ khớp giữa câu người dùng đọc và câu mẫu (Sentence Match Check)
-    clean_target_words = re.findall(r"\b\w+\b", target_text.lower())
-    clean_user_words = re.findall(r"\b\w+\b", raw_user_text.lower()) if raw_user_text else []
-    
-    t_set = set(clean_target_words)
-    u_set = set(clean_user_words)
-    common_words = t_set.intersection(u_set)
-    overlap = len(common_words) / max(1, len(t_set))
-
-    is_silent = len(clean_user_words) == 0
-    # Nếu người dùng có nói nhưng không khớp câu mẫu:
-    # 1. Không trùng bất kỳ từ nào (overlap == 0)
-    # 2. Hoặc trùng quá ít (< 30% số từ) đối với câu có từ 3 từ trở lên
-    if clean_user_words:
-        if len(common_words) == 0:
-            is_sentence_mismatch = True
-        elif len(clean_target_words) >= 3 and overlap < 0.3:
-            is_sentence_mismatch = True
-        else:
-            is_sentence_mismatch = False
-    else:
-        is_sentence_mismatch = False
-
-    if is_sentence_mismatch or is_silent:
-        # Trường hợp đọc sai câu mẫu hoặc không có tiếng nói
-        error_msg = "Không phát hiện giọng nói hoặc âm thanh quá nhỏ" if is_silent else "Đọc sai câu mẫu hoặc đọc câu khác"
+    if audio_silent:
+        raw_user_text = "(Không phát hiện giọng nói)"
         word_results = [
             PronunciationWordResult(
                 word=w,
@@ -201,55 +309,143 @@ def analyze_and_save_pronunciation(
                 score=0.0,
                 status=PronunciationStatusEnum.INCORRECT,
                 color="#ef4444",
-                error_type=error_msg,
+                error_type="Không phát hiện giọng nói hoặc âm thanh quá nhỏ",
                 start_time=None,
                 end_time=None,
                 phonemes=[]
             )
-            for w in clean_target_words
+            for w in raw_target_words
         ]
         overall_score = 0.0
-        if is_silent:
-            raw_user_text = "(Không phát hiện giọng nói)"
-            ai_feedback = (
-                "Hệ thống chưa phát hiện được giọng nói rõ ràng từ bạn. "
-                f"Câu mẫu cần luyện tập là: \"{target_text}\". Hãy kiểm tra lại micro và đọc to, rõ ràng hơn nhé!"
+        ai_feedback = (
+            "Hệ thống chưa phát hiện được giọng nói rõ ràng từ bạn. "
+            f"Câu mẫu cần luyện tập là: \"{clean_target_text}\". Hãy kiểm tra lại micro và đọc to, rõ ràng hơn nhé!"
+        )
+    else:
+        # 2. Nhận diện giọng nói thực tế từ âm thanh thu âm bằng Whisper
+        try:
+            raw_user_text, detected_words = transcribe_speech(proc_audio_path, clean_target_text)
+        except Exception as e:
+            print(f"[Warning] transcribe_speech failed: {e}")
+            raw_user_text, detected_words = "", []
+
+        clean_user_words = [w.lower() for w in re.findall(r"[a-zA-Z']+", raw_user_text)] if raw_user_text else []
+        matched_indices = match_spoken_words(clean_target_words, clean_user_words)
+
+        # 3. Kiểm tra độ khớp câu mẫu:
+        # Coi là đọc lạc đề hoàn toàn nếu nói >= 3 từ nhưng không khớp từ nào với câu mẫu và không có từ nào tương đồng âm vị
+        is_sentence_mismatch = False
+        if len(clean_user_words) >= 3 and len(clean_target_words) >= 3 and len(matched_indices) == 0:
+            has_similar = any(
+                calculate_phoneme_similarity(word_to_ipa(uw), word_to_ipa(tw)) >= 0.5
+                for uw in clean_user_words[:5]
+                for tw in clean_target_words[:5]
             )
-        else:
+            if not has_similar:
+                is_sentence_mismatch = True
+
+        if is_sentence_mismatch:
+            word_results = [
+                PronunciationWordResult(
+                    word=w,
+                    target_ipa=word_to_ipa(w),
+                    user_ipa=None,
+                    score=0.0,
+                    status=PronunciationStatusEnum.INCORRECT,
+                    color="#ef4444",
+                    error_type="Đọc sai câu mẫu hoặc đọc câu khác",
+                    start_time=None,
+                    end_time=None,
+                    phonemes=[]
+                )
+                for w in raw_target_words
+            ]
+            overall_score = 0.0
             ai_feedback = (
                 f"Hệ thống nghe được bạn đọc: \"{raw_user_text}\". Có vẻ bạn đã đọc nhầm câu khác hoặc phát âm chưa đúng câu mẫu. "
-                f"Câu mẫu cần luyện tập là: \"{target_text}\". Hãy lắng nghe lại audio mẫu và thử lại nhé!"
+                f"Câu mẫu cần luyện tập là: \"{clean_target_text}\". Hãy lắng nghe lại audio mẫu và thử lại nhé!"
             )
-        incorrect_words = clean_target_words
-        coach_future = None
-    else:
-        # Người dùng ĐÃ đọc câu mẫu -> Chạy thuật toán chấm âm học GOP chuyên sâu
-        try:
-            word_results, overall_score = compute_gop_pronunciation(
-                audio_path=proc_audio_path,
-                target_text=target_text,
-                word_to_ipa_fn=word_to_ipa
-            )
-        finally:
-            pass
+        elif 0 < len(matched_indices) < len(clean_target_words):
+            # Người dùng chỉ đọc một phần câu (bỏ sót từ):
+            # Chỉ gửi các từ thực tế đã phát âm vào Forced Aligner (MMS_FA) để căn chỉnh chính xác,
+            # tránh việc MMS_FA ép các từ chưa nói vào vùng im lặng/nhiễu nền gây sinh điểm và lỗi âm vị ảo.
+            spoken_target_words = [raw_target_words[i] for i in matched_indices]
+            spoken_target_text = " ".join(spoken_target_words)
+            try:
+                res_spoken, _ = compute_gop_pronunciation(proc_audio_path, spoken_target_text, word_to_ipa)
+            except Exception as e:
+                print(f"[Warning] GOP computation error for partial speech: {e}")
+                res_spoken = []
 
-        if not raw_user_text or not raw_user_text.strip():
-            spoken = [w.word for w in word_results if w.start_time is not None and w.error_type != "Bỏ sót hoặc chưa phát âm từ này"]
-            raw_user_text = " ".join(spoken) if spoken else target_text
+            spoken_map = {idx: res for idx, res in zip(matched_indices, res_spoken)}
+            word_results = []
+            total_score = 0.0
+            missing_words = []
 
-        incorrect_words = [
-            res.word for res in word_results
-            if res.status != PronunciationStatusEnum.CORRECT
-        ]
+            for i, orig_w in enumerate(raw_target_words):
+                if i in spoken_map:
+                    word_results.append(spoken_map[i])
+                    total_score += (spoken_map[i].score or 0.0)
+                else:
+                    missing_words.append(orig_w)
+                    word_results.append(PronunciationWordResult(
+                        word=orig_w,
+                        target_ipa=word_to_ipa(orig_w),
+                        user_ipa=None,
+                        score=0.0,
+                        status=PronunciationStatusEnum.INCORRECT,
+                        color="#ef4444",
+                        error_type="Bỏ sót hoặc chưa phát âm từ này",
+                        start_time=None,
+                        end_time=None,
+                        phonemes=[]
+                    ))
 
-        # Khởi chạy Gemini AI Coach trên thread pool chạy song song cùng lúc với DB commit
-        executor = get_coach_executor()
-        coach_future = executor.submit(
-            generate_pronunciation_coach_feedback,
-            target_text=target_text,
-            transcribed_text=raw_user_text,
-            incorrect_words=incorrect_words[:5]
-        )
+            overall_score = round(total_score / max(1, len(raw_target_words)), 1)
+
+            # AI feedback sư phạm thông minh cho trường hợp đọc thiếu từ
+            weak_or_incorrect = [
+                spoken_map[i].word for i in matched_indices
+                if i in spoken_map and spoken_map[i].status != PronunciationStatusEnum.CORRECT
+            ]
+            missed_str = ", ".join([f'"{w}"' for w in missing_words[:4]])
+            if len(missing_words) > 4:
+                missed_str += ", ..."
+
+            if weak_or_incorrect:
+                weak_str = ", ".join([f'"{w}"' for w in weak_or_incorrect[:3]])
+                ai_feedback = (
+                    f"Bạn đã đọc một phần câu. Cần chú ý thêm phát âm từ: {weak_str}, "
+                    f"và câu còn thiếu các từ: {missed_str}. Hãy luyện tập đọc trọn vẹn cả câu nhé!"
+                )
+            else:
+                ai_feedback = (
+                    f"Bạn đã phát âm rất tốt các từ đã đọc! Tuy nhiên câu còn thiếu các từ: {missed_str}. "
+                    "Hãy lắng nghe lại audio mẫu và luyện tập đọc trọn vẹn cả câu nhé!"
+                )
+        else:
+            # Người dùng đọc đầy đủ câu (hoặc fallback khi Whisper không bắt được từ cụ thể)
+            try:
+                word_results, overall_score = compute_gop_pronunciation(proc_audio_path, clean_target_text, word_to_ipa)
+            except Exception as e:
+                print(f"[Warning] GOP computation error: {e}")
+                word_results, overall_score = [], 0.0
+
+            if not raw_user_text or not raw_user_text.strip():
+                spoken = [w.word for w in word_results if w.start_time is not None]
+                raw_user_text = " ".join(spoken) if spoken else clean_target_text
+
+            incorrect_words = [
+                res.word for res in word_results
+                if res.status != PronunciationStatusEnum.CORRECT
+            ]
+
+            # 4. Phản hồi sư phạm âm học tức thì (< 0.001s, không tốn thời gian chờ Gemini):
+            if not incorrect_words:
+                ai_feedback = "Bạn đã phát âm rất chuẩn xác và rõ ràng cả câu! Hãy tiếp tục duy trì phong độ nhé."
+            else:
+                missed = ", ".join([f'"{w}"' for w in incorrect_words[:3]])
+                ai_feedback = f"Bạn cần chú ý khẩu hình và âm đuôi cho các từ: {missed}. Hãy lắng nghe lại audio mẫu và thử lại nhé!"
 
     # Dọn dẹp file tạm nếu đã tạo file tiền xử lý riêng
     if proc_audio_path != audio_path and os.path.exists(proc_audio_path):
@@ -259,56 +455,29 @@ def analyze_and_save_pronunciation(
             pass
     t2 = time.time()
 
-    # Lưu Database MySQL trên luồng chính trong 1 transaction duy nhất (cascade relationship)
-    # (Trong khi MySQL commit qua mạng Aiven, Gemini đang sinh feedback song song)
-    session_record = PracticeSession(
+    # Sinh session_id tạm duy nhất để trả về tức thì cho frontend
+    temp_session_id = int(time.time() * 1000) % 2147483647
+
+    # 5. Lưu Database MySQL trong Background Thread để KHÔNG chặn HTTP response của người dùng
+    executor.submit(
+        save_practice_session_async,
         user_id=user_id,
         lesson_id=lesson_id,
-        target_text=target_text,
+        target_text=clean_target_text,
         audio_user_url=audio_user_url,
         overall_score=overall_score,
-        average_pitch=average_pitch
+        average_pitch=average_pitch,
+        word_results=word_results
     )
-    session_record.pronunciation_results = [
-        PronunciationResult(
-            word=res.word,
-            target_ipa=res.target_ipa,
-            user_ipa=res.user_ipa,
-            status=res.status,
-            error_type=res.error_type,
-            audio_native_url=res.audio_native_url,
-            start_time=res.start_time,
-            end_time=res.end_time
-        )
-        for res in word_results
-    ]
-    db.add(session_record)
-    db.commit()
-    db.refresh(session_record)
-
-    # Thu nhận kết quả AI feedback (chờ tối đa 1.5s phần thời gian còn lại)
-    if not is_sentence_mismatch and coach_future is not None:
-        try:
-            ai_feedback = coach_future.result(timeout=1.5)
-        except Exception:
-            ai_feedback = None
-
-        if not ai_feedback or not ai_feedback.strip():
-            if not incorrect_words:
-                ai_feedback = "Bạn đã phát âm rất chuẩn xác và rõ ràng cả câu! Hãy tiếp tục duy trì phong độ nhé."
-            else:
-                missed = ", ".join([f'"{w}"' for w in incorrect_words[:3]])
-                ai_feedback = f"Bạn cần chú ý khẩu hình và âm đuôi cho các từ: {missed}. Hãy lắng nghe lại audio mẫu và thử lại nhé!"
-
 
     t4 = time.time()
-    print(f"[Analyze Timing] Audio: {t1-t0:.2f}s | GOP+STT: {t2-t1:.2f}s | DB+Coach: {t4-t2:.2f}s | TOTAL: {t4-t0:.2f}s")
+    print(f"[Analyze Timing] Audio: {t1-t0:.2f}s | Parallel AI: {t2-t1:.2f}s | Total: {t4-t0:.2f}s (DB saved in bg)")
 
     return PronunciationAnalysisResponse(
-        session_id=session_record.id,
+        session_id=temp_session_id,
         user_id=user_id,
         lesson_id=lesson_id,
-        target_text=target_text,
+        target_text=clean_target_text,
         transcribed_text=raw_user_text,
         audio_user_url=audio_user_url,
         overall_score=overall_score,

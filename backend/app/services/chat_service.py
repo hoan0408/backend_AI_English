@@ -300,11 +300,12 @@ def to_chat_message_response(msg: ChatMessage, user_feedback: Optional[Dict[str,
         try:
             data = json.loads(fb_raw)
             if msg.sender in (ChatSenderEnum.user, "user"):
+                needs_imp = data.get("needs_improvement", False)
                 res.feedback = ChatMessageFeedback(
-                    needs_improvement=data.get("needs_improvement", False),
-                    original_phrase=data.get("original_phrase", msg.message_text),
-                    recommended_phrase=data.get("recommended_phrase", msg.message_text),
-                    explanation=data.get("explanation", "")
+                    needs_improvement=needs_imp,
+                    original_phrase=data.get("original_phrase", "") if needs_imp else "",
+                    recommended_phrase=data.get("recommended_phrase", "") if needs_imp else "",
+                    explanation=data.get("explanation", "") if needs_imp else ""
                 )
             else:
                 res.translation_vi = data.get("translation_vi")
@@ -313,11 +314,12 @@ def to_chat_message_response(msg: ChatMessage, user_feedback: Optional[Dict[str,
             pass
 
     if user_feedback:
+        needs_imp = user_feedback.get("needs_improvement", False)
         res.user_feedback = ChatMessageFeedback(
-            needs_improvement=user_feedback.get("needs_improvement", False),
-            original_phrase=user_feedback.get("original_phrase", ""),
-            recommended_phrase=user_feedback.get("recommended_phrase", ""),
-            explanation=user_feedback.get("explanation", "")
+            needs_improvement=needs_imp,
+            original_phrase=user_feedback.get("original_phrase", "") if needs_imp else "",
+            recommended_phrase=user_feedback.get("recommended_phrase", "") if needs_imp else "",
+            explanation=user_feedback.get("explanation", "") if needs_imp else ""
         )
     return res
 
@@ -358,26 +360,27 @@ def fallback_chat_turn_intelligence(scenario: ScenarioItem, conversation_history
     word_count = len(words)
 
     needs_improvement = False
-    original_phrase = latest_user_msg
-    recommended_phrase = latest_user_msg
-    explanation = "Câu trả lời tự nhiên, đúng ngữ pháp và phù hợp hoàn hảo với ngữ cảnh hội thoại!"
+    original_phrase = ""
+    recommended_phrase = ""
+    explanation = ""
 
     if user_lower in ["ok", "okay", "fine", "good", "yep", "yeah"]:
         needs_improvement = True
+        original_phrase = latest_user_msg
         recommended_phrase = "I'm okay, thank you."
         explanation = "Để trả lời cho câu hỏi hỏi thăm, bạn nên dùng một câu hoàn chỉnh như \"I'm okay, thank you.\" thay vì chỉ nói cộc lốc một từ."
     elif user_lower in ["how would", "how was", "how about", "what if"]:
         needs_improvement = True
+        original_phrase = latest_user_msg
         recommended_phrase = "How was it?"
         explanation = f"'{latest_user_msg}' là câu chưa hoàn chỉnh và chưa rõ nghĩa trong ngữ cảnh này. Bạn nên nói đầy đủ như 'How was it?' (Nó thế nào?)."
     elif word_count <= 2 and not user_lower.startswith(("hello", "hi", "good morning", "good evening", "goodbye", "bye", "thanks", "thank you")):
         needs_improvement = True
+        original_phrase = latest_user_msg
         recommended_phrase = f"I think {latest_user_msg}."
         explanation = "Hãy luyện tập diễn đạt bằng một câu có đầy đủ chủ ngữ và vị ngữ để câu nói tự nhiên và trôi chảy hơn."
     elif "ask me another question" in user_lower:
         needs_improvement = False
-        recommended_phrase = "Ask me another question."
-        explanation = "Yêu cầu đổi câu hỏi rất rõ ràng và đúng ngữ pháp."
     
     # Bot reply
     if "ask me another question" in user_lower or "another question" in user_lower:
@@ -406,42 +409,52 @@ def fallback_chat_turn_intelligence(scenario: ScenarioItem, conversation_history
         bot_translation_vi = "Thật tốt khi nghe điều đó! Hôm nay bạn đã làm những gì?"
         suggested_answer = "I worked on my English studies and took a walk in the evening."
 
+    user_feedback_data = {"needs_improvement": needs_improvement}
+    if needs_improvement:
+        user_feedback_data["original_phrase"] = original_phrase
+        user_feedback_data["recommended_phrase"] = recommended_phrase
+        user_feedback_data["explanation"] = explanation
+
     return {
         "bot_reply": bot_reply,
         "bot_translation_vi": bot_translation_vi,
         "suggested_answer": suggested_answer,
-        "user_feedback": {
-            "needs_improvement": needs_improvement,
-            "original_phrase": original_phrase,
-            "recommended_phrase": recommended_phrase,
-            "explanation": explanation
-        }
+        "user_feedback": user_feedback_data
     }
 
 def generate_chat_turn_intelligence(scenario: ScenarioItem, conversation_history: List[ChatMessage], latest_user_msg: str) -> Dict[str, Any]:
-    """Sinh toàn bộ phản hồi hội thoại, bản dịch tiếng Việt, gợi ý câu trả lời và phân tích sư phạm lỗi câu trong 1 lần gọi Gemini"""
+    """Sinh toàn bộ phản hồi hội thoại, bản dịch tiếng Việt, gợi ý câu trả lời và phân tích sư phạm lỗi câu trong 1 lần gọi Gemini với tốc độ cao"""
     client = get_gemini_client()
     if client:
         try:
             from google.genai import types
             
             system_instruction = (
-                f"You are roleplaying as {scenario.bot_role} in an English learning session titled '{scenario.title}'. "
-                f"The user is playing the role of {scenario.user_role}. "
-                "Analyze the user's latest English message for grammar, naturalness, and sentence completeness. "
-                "Then reply naturally in 1-2 spoken English sentences. "
-                "CRITICAL: If the user says 'Ask me another question', acknowledge politely and ask a fresh interesting question.\n"
-                "Return ONLY a valid JSON object with EXACTLY this structure:\n"
+                f"You are an expert English conversation coach and roleplaying as {scenario.bot_role} in an English practice session '{scenario.title}'. "
+                f"The learner is playing {scenario.user_role}.\n"
+                "1. Roleplay response: Reply naturally in 1-2 spoken English sentences in 'bot_reply'. "
+                "If user says 'Ask me another question', ask a fresh interesting question.\n"
+                "2. 'bot_translation_vi': Accurate natural Vietnamese translation of bot_reply.\n"
+                "3. 'suggested_answer': A full, natural sample English answer the learner can say next.\n"
+                "4. RIGOROUS SPOKEN ENGLISH EVALUATION in 'user_feedback':\n"
+                "   Actively evaluate the user's latest message for grammatical correctness, natural phrasing, and completeness.\n"
+                "   - Mark 'needs_improvement': true if the user's message:\n"
+                "     * Is too brief, abrupt, or a single-word fragment (e.g. 'Yes', 'Yes?', 'Good', 'No') when a full polite sentence is expected.\n"
+                "     * Contains grammar errors, wrong prepositions, wrong verb tense, awkward structure, or word choice issues.\n"
+                "     * Is unnatural in conversational English.\n"
+                "     Provide:\n"
+                '     "original_phrase": "the exact words to improve",\n'
+                '     "recommended_phrase": "the natural, native-like sentence to say instead",\n'
+                '     "explanation": "1 concise sentence in Vietnamese explaining the issue and why the recommendation is better"\n'
+                "   - Mark 'needs_improvement': false ONLY if the user's sentence is fully formed, natural, and grammatically correct.\n\n"
+                "Return valid JSON:\n"
                 "{\n"
-                '  "bot_reply": "Your 1-2 sentence English response",\n'
-                '  "bot_translation_vi": "Bản dịch tiếng Việt chính xác của bot_reply",\n'
-                '  "suggested_answer": "Một câu trả lời tiếng Anh mẫu hoàn chỉnh và tự nhiên mà người học có thể dùng để trả lời bot_reply",\n'
+                '  "bot_reply": "Your 1-2 sentence English reply",\n'
+                '  "bot_translation_vi": "Bản dịch tiếng Việt",\n'
+                '  "suggested_answer": "Câu trả lời mẫu tự nhiên",\n'
                 '  "user_feedback": {\n'
-                '    "needs_improvement": true or false (true if incomplete like \'ok\', \'how would\', or contains grammar/word errors),\n'
-                '    "original_phrase": "câu hoặc cụm từ người dùng đã nói",\n'
-                '    "recommended_phrase": "câu tiếng Anh hoàn chỉnh, tự nhiên và đúng ngữ pháp nhất",\n'
-                '    "explanation": "Lời giải thích sư phạm ngắn gọn bằng tiếng Việt vì sao không nên nói như vậy và nên diễn đạt như thế nào cho chuẩn"\n'
-                "  }\n"
+                '    "needs_improvement": false\n'
+                '  }\n'
                 "}"
             )
             
@@ -455,12 +468,12 @@ def generate_chat_turn_intelligence(scenario: ScenarioItem, conversation_history
             full_prompt = f"{system_instruction}\n\nRecent Conversation:\n" + "\n".join(dialogue_lines) + f"\n\nJSON Output:"
             
             config = types.GenerateContentConfig(
-                max_output_tokens=350,
-                temperature=0.7,
+                max_output_tokens=220,
+                temperature=0.6,
                 response_mime_type="application/json"
             )
             
-            for model_name in ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]:
+            for model_name in ["gemini-3.5-flash-lite"]:
                 try:
                     response = client.models.generate_content(
                         model=model_name,
@@ -474,8 +487,13 @@ def generate_chat_turn_intelligence(scenario: ScenarioItem, conversation_history
                             raw_json = re.sub(r"\s*```$", "", raw_json)
                         data = json.loads(raw_json)
                         if "bot_reply" in data and "user_feedback" in data:
+                            uf = data["user_feedback"]
+                            # Đảm bảo nếu câu nói chuẩn (needs_improvement=False) thì không lưu trữ phân tích thừa
+                            if not uf.get("needs_improvement", False):
+                                data["user_feedback"] = {"needs_improvement": False}
                             return data
-                except Exception:
+                except Exception as e:
+                    print(f"[Warning] Gemini generation attempt failed: {e}")
                     continue
         except Exception as e:
             print(f"[Warning] Chatbot intelligence Gemini API failed: {e}")
@@ -501,20 +519,28 @@ async def _save_edge_tts_file(text: str, voice: str, path: str):
     comm = edge_tts.Communicate(text, voice)
     await comm.save(path)
 
+_tts_pool = None
+
+def get_tts_pool():
+    global _tts_pool
+    if _tts_pool is None:
+        import concurrent.futures
+        _tts_pool = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+    return _tts_pool
+
 def generate_bot_audio(text: str, voice: str = "en-US-JennyNeural") -> Optional[str]:
     """Sinh file âm thanh mp3 giọng người bản xứ bằng Edge Neural TTS và trả về URL tĩnh"""
     cleaned = clean_tts_text(text)
     if not cleaned:
         return None
     try:
-        import concurrent.futures
         chat_audio_dir = get_chat_audio_dir()
         filename = f"bot_{uuid.uuid4().hex[:12]}.mp3"
         filepath = os.path.join(chat_audio_dir, filename)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(asyncio.run, _save_edge_tts_file(cleaned, voice, filepath))
-            future.result(timeout=12)
+        pool = get_tts_pool()
+        future = pool.submit(asyncio.run, _save_edge_tts_file(cleaned, voice, filepath))
+        future.result(timeout=1.0)
 
         if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
             return f"/static/audio/chat/{filename}"
@@ -678,23 +704,13 @@ def send_chat_voice_message(
         f.write(audio_bytes)
     user_audio_url = f"/static/audio/chat/{user_filename}"
 
-    # 2. Tiền xử lý chuẩn hóa âm thanh (16kHz mono, cắt khoảng lặng)
-    proc_filepath = preprocess_audio(user_filepath)
-
-    # 3. Nhận diện giọng nói với Whisper ASR (Ưu tiên Colab GPU, fallback Local)
+    # 2. Nhận diện giọng nói với Whisper ASR trực tiếp từ file âm thanh
     try:
         from app.services.pronunciation_service import transcribe_speech
-        transcribed_text, _ = transcribe_speech(proc_filepath)
+        transcribed_text, _ = transcribe_speech(user_filepath)
     except Exception as e:
         print(f"[Warning] Transcription failed: {e}")
         transcribed_text = ""
-
-    finally:
-        if proc_filepath != user_filepath and os.path.exists(proc_filepath):
-            try:
-                os.remove(proc_filepath)
-            except Exception:
-                pass
 
     if not transcribed_text:
         transcribed_text = "(Không nhận diện được giọng nói rõ ràng)"
