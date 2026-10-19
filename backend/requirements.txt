@@ -9,6 +9,10 @@ email-validator>=2.1.0
 bcrypt>=4.1.0
 pyjwt>=2.8.0
 python-multipart>=0.0.9
+# MMS_FA requires forced alignment APIs removed in TorchAudio 2.9.
+# Keep these versions paired; use Python 3.9-3.13 (recommended: 3.12).
+torch==2.8.0
+torchaudio==2.8.0
 faster-whisper>=1.0.0
 g2p-en>=2.1.0
 librosa>=0.10.0

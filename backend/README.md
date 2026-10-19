@@ -47,8 +47,27 @@ Hệ thống Backend hỗ trợ học tiếng Anh thông minh được xây dự
 ## 🚀 Cài Đặt & Khởi Chạy
 
 ### 1. Cài đặt các thư viện phụ thuộc
-```bash
-pip install -r requirements.txt
+
+Dùng **Python 3.12** và chạy các lệnh sau trong thư mục `backend` (PowerShell):
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Nếu `py -3.12` không tìm thấy Python, hãy cài Python 3.12 trước khi tạo môi trường.
+Bộ chấm phát âm dùng `torchaudio.pipelines.MMS_FA` và forced alignment, vì vậy
+`torch` và `torchaudio` được cố định cùng phiên bản **2.8.0**. Phiên bản này hỗ trợ
+Python 3.9–3.13, không hỗ trợ Python 3.14. TorchAudio 2.9 trở lên đã gỡ API forced
+alignment, nên chỉ cài `torchaudio` mới nhất sẽ không giải quyết được đầy đủ lỗi.
+Tham khảo [bảng tương thích](https://docs.pytorch.org/audio/2.8/installation.html)
+và [thông báo gỡ API](https://docs.pytorch.org/audio/stable/).
+
+Kiểm tra thư viện sau khi cài:
+
+```powershell
+.\.venv\Scripts\python.exe -c "import torch, torchaudio; print(torch.__version__, torchaudio.__version__); print(torchaudio.pipelines.MMS_FA); assert hasattr(torchaudio.functional, 'forced_align')"
 ```
 
 ### 2. Cấu hình biến môi trường
@@ -62,11 +81,11 @@ cp .env.example .env
 
 Khởi tạo bảng tiến độ học tập mới (chạy lặp an toàn, không thay đổi bảng cũ):
 ```bash
-python migrate_learning_state.py
+.\.venv\Scripts\python.exe migrate_learning_state.py
 ```
 
 ```bash
-python run.py
+.\.venv\Scripts\python.exe run.py
 ```
 Truy cập tài liệu API tương tác trực tiếp (Swagger UI):
 👉 **http://127.0.0.1:8000/docs**

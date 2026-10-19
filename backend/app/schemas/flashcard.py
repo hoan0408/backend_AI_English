@@ -18,6 +18,7 @@ class FlashcardCreate(FlashcardBase):
 class FlashcardResponse(FlashcardBase):
     id: int
     deck_id: int
+    is_noted: bool = False
     created_at: Optional[datetime] = None
     status: Optional[str] = "LEARNING"
     has_reminder: Optional[bool] = False
@@ -51,6 +52,15 @@ class FlashcardDeckDetailResponse(FlashcardDeckResponse):
     cards: List[FlashcardResponse] = []
 
 # --- FLASHCARD PROGRESS / REVIEW SCHEMAS ---
+class FlashcardNoteRequest(BaseModel):
+    is_noted: bool
+
+
+class FlashcardNoteResponse(BaseModel):
+    flashcard_id: int
+    is_noted: bool
+
+
 class FlashcardReviewRequest(BaseModel):
     is_remembered: bool  # True nếu người học nhớ được, False nếu quên
 

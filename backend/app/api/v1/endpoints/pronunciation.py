@@ -5,6 +5,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.paths import RECORDINGS_DIR
 from app.models.user import User
 from app.models.curriculum import Lesson
 from app.models.practice import PracticeSession, PronunciationResult
@@ -41,8 +42,7 @@ async def analyze_pronunciation(
 
     # Lưu file ghi âm của học viên vào static/audio/recordings/ để học viên có thể nghe lại bài nói của mình
     import uuid
-    backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-    upload_dir = os.path.join(backend_dir, "static", "audio", "recordings")
+    upload_dir = RECORDINGS_DIR
     os.makedirs(upload_dir, exist_ok=True)
     suffix = os.path.splitext(audio_file.filename)[1] if audio_file.filename else ".wav"
     rec_filename = f"user_rec_{uuid.uuid4().hex[:12]}{suffix}"

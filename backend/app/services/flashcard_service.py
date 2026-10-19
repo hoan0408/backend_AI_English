@@ -4,6 +4,52 @@ from sqlalchemy.orm import Session
 from sqlalchemy import and_, or_
 from app.models.flashcard import FlashcardDeck, Flashcard, UserFlashcardProgress, FlashcardStatusEnum
 from app.schemas.flashcard import FlashcardDeckCreate, FlashcardCreate
+from app.models.learning import LearningState
+from app.models.user import User
+
+# Private workspace metadata, preserved independently of learning-state PUTs.
+FLASHCARD_NOTES_KEY = "_noted_flashcard_ids"
+
+
+def get_flashcards(db: Session, user_id: int, deck_id: Optional[int] = None, noted_only: bool = False) -> List[Flashcard]:
+    workspace = db.get(LearningState, user_id)
+    noted_ids = set((workspace.state or {}).get(FLASHCARD_NOTES_KEY, [])) if workspace else set()
+    query = db.query(Flashcard).join(FlashcardDeck).filter(
+        or_(FlashcardDeck.is_public == True, FlashcardDeck.user_id == user_id)
+    )
+    if deck_id is not None:
+        query = query.filter(Flashcard.deck_id == deck_id)
+    if noted_only:
+        query = query.filter(Flashcard.id.in_(noted_ids))
+    cards = query.order_by(Flashcard.id.asc()).all()
+    for card in cards:
+        card.is_noted = card.id in noted_ids
+    return cards
+
+
+def set_flashcard_note(db: Session, user_id: int, flashcard_id: int, is_noted: bool):
+    # Serialize workspace writers, including first creation of the JSON row.
+    db.query(User).filter(User.id == user_id).with_for_update().one()
+    card = db.query(Flashcard).join(FlashcardDeck).filter(
+        Flashcard.id == flashcard_id,
+        or_(FlashcardDeck.is_public == True, FlashcardDeck.user_id == user_id)
+    ).first()
+    if card is None:
+        raise LookupError("Không tìm thấy thẻ từ vựng.")
+    workspace = db.query(LearningState).filter_by(user_id=user_id).populate_existing().with_for_update().first()
+    state = dict(workspace.state or {}) if workspace else {}
+    noted_ids = set(state.get(FLASHCARD_NOTES_KEY, []))
+    if is_noted:
+        noted_ids.add(flashcard_id)
+    else:
+        noted_ids.discard(flashcard_id)
+    state[FLASHCARD_NOTES_KEY] = sorted(noted_ids)
+    if workspace is None:
+        workspace = LearningState(user_id=user_id)
+        db.add(workspace)
+    workspace.state = state
+    db.commit()
+    return {"flashcard_id": flashcard_id, "is_noted": is_noted}
 
 # Khoảng thời gian ôn tập ngắt quãng (Spaced Repetition System - Leitner box)
 BOX_INTERVALS = {
@@ -11,7 +57,7 @@ BOX_INTERVALS = {
     2: timedelta(days=3),    # Hộp 2: Ôn sau 3 ngày
     3: timedelta(days=7),    # Hộp 3: Ôn sau 7 ngày
     4: timedelta(days=14),   # Hộp 4: Ôn sau 14 ngày
-    5: timedelta(days=30),   # Hộp 5: Thành thạo (ôn sau 30 ngày)
+    5: timedelta(days=30),   # Vẫn tiếp tục ôn sau 30 ngày
 }
 
 def get_decks(
@@ -93,8 +139,8 @@ def add_card_to_deck(db: Session, deck_id: int, card_in: FlashcardCreate) -> Fla
     db.refresh(card)
     return card
 
-def get_cards_to_review(db: Session, user_id: int, deck_id: Optional[int] = None, all_cards: bool = True) -> List[Flashcard]:
-    """Lấy danh sách thẻ Flashcard: mặc định trả về tất cả thẻ kèm trạng thái nhắc nhở và tiến độ học"""
+def get_cards_to_review(db: Session, user_id: int, deck_id: Optional[int] = None, all_cards: bool = False) -> List[Flashcard]:
+    """Return new/due cards by default, or the full accessible collection for browsing."""
     now = datetime.utcnow()
     query = db.query(Flashcard, UserFlashcardProgress).join(FlashcardDeck).outerjoin(
         UserFlashcardProgress,
@@ -116,14 +162,12 @@ def get_cards_to_review(db: Session, user_id: int, deck_id: Optional[int] = None
     results = query.order_by(Flashcard.id.asc()).all()
     cards_out = []
     for card, progress in results:
-        status_val = "LEARNING"
-        if progress and progress.status:
-            status_val = progress.status.value if hasattr(progress.status, "value") else str(progress.status)
-        setattr(card, "status", status_val)
+        # Legacy MASTERED records follow the same review schedule as every other card.
+        setattr(card, "status", "LEARNING")
         setattr(card, "box_level", progress.box_level if progress else 1)
         setattr(card, "next_review_at", progress.next_review_at if progress else None)
         setattr(card, "last_reviewed_at", progress.last_reviewed_at if progress else None)
-        setattr(card, "has_reminder", bool(progress and progress.next_review_at and status_val == "LEARNING"))
+        setattr(card, "has_reminder", bool(progress and progress.next_review_at))
         cards_out.append(card)
     return cards_out
 
@@ -135,6 +179,7 @@ def review_card(db: Session, user_id: int, flashcard_id: int, is_remembered: boo
         UserFlashcardProgress.flashcard_id == flashcard_id
     ).first()
 
+    is_first_review = not progress or not progress.review_count
     if not progress:
         progress = UserFlashcardProgress(
             user_id=user_id,
@@ -149,15 +194,12 @@ def review_card(db: Session, user_id: int, flashcard_id: int, is_remembered: boo
 
     if is_remembered:
         # Nếu nhớ: tăng cấp hộp (tối đa cấp 5)
-        progress.box_level = min(progress.box_level + 1, 5)
-        if progress.box_level >= 5:
-            progress.status = FlashcardStatusEnum.MASTERED
-        else:
-            progress.status = FlashcardStatusEnum.LEARNING
+        progress.box_level = 1 if is_first_review else min(progress.box_level + 1, 5)
     else:
         # Nếu quên: reset về hộp 1 để học lại
         progress.box_level = 1
-        progress.status = FlashcardStatusEnum.LEARNING
+
+    progress.status = FlashcardStatusEnum.LEARNING
 
     # Tính thời điểm ôn tập tiếp theo
     interval = BOX_INTERVALS.get(progress.box_level, timedelta(days=1))
@@ -185,12 +227,11 @@ def toggle_card_reminder(db: Session, user_id: int, flashcard_id: int, enable: O
         )
         db.add(progress)
 
-    curr_status = progress.status.value if hasattr(progress.status, "value") else str(progress.status)
-    is_currently_reminded = bool(progress.next_review_at and curr_status == "LEARNING")
+    is_currently_reminded = bool(progress.next_review_at)
     should_enable = (not is_currently_reminded) if enable is None else enable
 
+    progress.status = FlashcardStatusEnum.LEARNING
     if should_enable:
-        progress.status = FlashcardStatusEnum.LEARNING
         progress.box_level = 1
         progress.next_review_at = now + timedelta(days=1)
     else:
@@ -199,35 +240,3 @@ def toggle_card_reminder(db: Session, user_id: int, flashcard_id: int, enable: O
     db.commit()
     db.refresh(progress)
     return progress
-
-def mark_card_mastered(db: Session, user_id: int, flashcard_id: int) -> UserFlashcardProgress:
-    """Đánh dấu thẻ đã thuộc mà không làm mất thẻ khỏi danh sách hiển thị"""
-    now = datetime.utcnow()
-    progress = db.query(UserFlashcardProgress).filter(
-        UserFlashcardProgress.user_id == user_id,
-        UserFlashcardProgress.flashcard_id == flashcard_id
-    ).first()
-
-    if not progress:
-        progress = UserFlashcardProgress(
-            user_id=user_id,
-            flashcard_id=flashcard_id,
-            box_level=5,
-            review_count=1,
-            status=FlashcardStatusEnum.MASTERED,
-            last_reviewed_at=now,
-            next_review_at=now + timedelta(days=30)
-        )
-        db.add(progress)
-    else:
-        progress.status = FlashcardStatusEnum.MASTERED
-        progress.box_level = 5
-        progress.review_count += 1
-        progress.last_reviewed_at = now
-        progress.next_review_at = now + timedelta(days=30)
-
-    db.commit()
-    db.refresh(progress)
-    return progress
-
-

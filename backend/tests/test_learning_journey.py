@@ -92,6 +92,40 @@ class LearningJourneyTests(unittest.TestCase):
             self.assertEqual(self.client.put("/auth/preferences", headers=self.headers(1), json={**payload, **changes}).status_code, 422)
         self.assertEqual(self.client.get("/auth/me", headers=self.headers(1)).json()["full_name"], "One")
 
+    def test_flashcard_notes_are_private_idempotent_and_survive_workspace_updates(self):
+        with self.session() as db:
+            db.add_all([FlashcardDeck(id=1, title='Public', is_public=True),
+                        FlashcardDeck(id=2, title='Private', is_public=False, user_id=2)])
+            db.flush()
+            db.add_all([Flashcard(id=1, deck_id=1, word='Hello', meaning='Greeting'),
+                        Flashcard(id=2, deck_id=2, word='Secret', meaning='Private')])
+            db.commit()
+        route = '/flashcards/cards/1/note'
+        self.assertEqual(self.client.put(route, json={'is_noted': True}).status_code, 401)
+        self.assertEqual(self.client.get('/flashcards/cards').status_code, 401)
+        for _ in range(2):
+            response = self.client.put(route, headers=self.headers(1), json={'is_noted': True})
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()['is_noted'])
+        self.assertEqual(self.client.put('/flashcards/cards/2/note', headers=self.headers(1), json={'is_noted': True}).status_code, 404)
+        self.assertEqual(self.client.put('/flashcards/cards/999/note', headers=self.headers(1), json={'is_noted': True}).status_code, 404)
+        self.assertEqual(self.client.get('/flashcards/cards?noted_only=true', headers=self.headers(2)).json(), [])
+        noted = self.client.get('/flashcards/cards?noted_only=true', headers=self.headers(1)).json()
+        self.assertEqual([card['id'] for card in noted], [1])
+        self.assertTrue(noted[0]['is_noted'])
+        self.client.put('/learning/me', headers=self.headers(1), json={'writing_drafts': {'free': 'Keep this draft'}})
+        self.client.put('/auth/preferences', headers=self.headers(1), json={
+            'full_name': 'One', 'target_level': 'Beginner', 'goal': 'work', 'daily_minutes': 20})
+        self.assertEqual(len(self.client.get('/flashcards/cards?noted_only=true', headers=self.headers(1)).json()), 1)
+        self.assertEqual(self.client.get('/flashcards/cards?deck_id=2', headers=self.headers(1)).json(), [])
+        self.assertEqual(self.client.get('/flashcards/cards?noted_only=true&deck_id=2', headers=self.headers(1)).json(), [])
+        self.client.put(route, headers=self.headers(1), json={'is_noted': False})
+        self.assertEqual(self.client.get('/flashcards/cards?noted_only=true', headers=self.headers(1)).json(), [])
+        cards = self.client.get('/flashcards/cards', headers=self.headers(1)).json()
+        self.assertEqual([card['id'] for card in cards], [1])
+        self.assertFalse(cards[0]['is_noted'])
+        self.assertEqual(self.client.get('/learning/me', headers=self.headers(1)).json()['writing_drafts']['free'], 'Keep this draft')
+
 
 if __name__ == "__main__":
     unittest.main()

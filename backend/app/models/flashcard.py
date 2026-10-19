@@ -5,7 +5,7 @@ from app.core.database import Base
 
 class FlashcardStatusEnum(str, enum.Enum):
     LEARNING = "LEARNING"
-    MASTERED = "MASTERED"
+    MASTERED = "MASTERED"  # Legacy database value; no longer assigned by the application.
 
 class FlashcardDeck(Base):
     __tablename__ = "flashcard_decks"

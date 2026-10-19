@@ -7,7 +7,7 @@ import app.models
 from app.core.database import Base
 from app.models.user import User
 from app.models.flashcard import FlashcardDeck, Flashcard, UserFlashcardProgress
-from app.services.flashcard_service import get_cards_to_review
+from app.services.flashcard_service import get_cards_to_review, review_card, toggle_card_reminder
 
 
 class FlashcardReviewQueryTests(unittest.TestCase):
@@ -57,6 +57,52 @@ class FlashcardReviewQueryTests(unittest.TestCase):
             self.assertEqual([card.id for card in get_cards_to_review(db, 1, 2)], [97])
             self.assertEqual(get_cards_to_review(db, 1, 3), [])
             self.assertEqual([card.id for card in get_cards_to_review(db, 2, 3)], [98])
+
+    def test_browse_includes_future_cards_but_never_another_users_private_cards(self):
+        with self.session() as db:
+            cards = get_cards_to_review(db, 1, all_cards=True)
+            self.assertEqual([card.id for card in cards], list(range(1, 98)))
+            self.assertEqual(cards[0].box_level, 1)
+            self.assertTrue(cards[0].has_reminder)
+
+    def test_legacy_mastered_cards_follow_the_same_due_rules_as_other_cards(self):
+        with self.session.begin() as db:
+            db.add_all([
+                UserFlashcardProgress(user_id=1, flashcard_id=24, status='MASTERED', next_review_at=None),
+                UserFlashcardProgress(user_id=1, flashcard_id=25, status='MASTERED', next_review_at=datetime.utcnow() - timedelta(days=1)),
+            ])
+        with self.session() as db:
+            ids = [card.id for card in get_cards_to_review(db, 1)]
+            self.assertIn(24, ids)
+            self.assertIn(25, ids)
+            self.assertTrue(all(card.status == 'LEARNING' for card in get_cards_to_review(db, 1)))
+
+    def test_first_recall_starts_at_one_day_then_progresses_and_forgetting_resets(self):
+        with self.session() as db:
+            for box, days in [(1, 1), (2, 3), (3, 7), (4, 14), (5, 30), (5, 30)]:
+                progress = review_card(db, 1, 96, True)
+                self.assertEqual(progress.box_level, box)
+                self.assertEqual(progress.next_review_at - progress.last_reviewed_at, timedelta(days=days))
+                self.assertEqual(progress.status, 'LEARNING')
+            progress = review_card(db, 1, 96, False)
+            self.assertEqual(progress.box_level, 1)
+            self.assertEqual(progress.status, 'LEARNING')
+            self.assertEqual(progress.review_count, 7)
+            self.assertEqual(progress.next_review_at - progress.last_reviewed_at, timedelta(days=1))
+            self.assertNotIn(96, [card.id for card in get_cards_to_review(db, 1)])
+
+    def test_forgotten_legacy_card_can_be_scheduled_early_without_losing_history(self):
+        with self.session.begin() as db:
+            db.add(UserFlashcardProgress(user_id=1, flashcard_id=96, status='MASTERED', box_level=5,
+                                        review_count=8, next_review_at=datetime.utcnow() + timedelta(days=30)))
+        with self.session() as db:
+            before = datetime.utcnow()
+            progress = toggle_card_reminder(db, 1, 96, enable=True)
+            self.assertEqual(progress.status, 'LEARNING')
+            self.assertEqual(progress.box_level, 1)
+            self.assertEqual(progress.review_count, 8)
+            self.assertGreaterEqual(progress.next_review_at, before + timedelta(days=1))
+            self.assertLessEqual(progress.next_review_at, datetime.utcnow() + timedelta(days=1))
 
 
 if __name__ == '__main__':

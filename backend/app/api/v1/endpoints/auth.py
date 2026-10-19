@@ -118,7 +118,8 @@ def update_preferences(
     current_user: User = Depends(auth_service.get_current_user),
     db: Session = Depends(get_db)
 ):
-    record = db.get(LearningState, current_user.id)
+    db.query(User).filter(User.id == current_user.id).with_for_update().one()
+    record = db.query(LearningState).filter_by(user_id=current_user.id).populate_existing().with_for_update().first()
     state = dict(record.state) if record else LearningStatePayload().model_dump()
     state.update(goal=preferences.goal, daily_minutes=preferences.daily_minutes, onboarded=True)
     if record is None:

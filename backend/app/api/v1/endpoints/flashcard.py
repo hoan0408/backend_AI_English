@@ -11,12 +11,36 @@ from app.schemas.flashcard import (
     FlashcardDeckCreate,
     FlashcardResponse,
     FlashcardCreate,
+    FlashcardNoteRequest,
+    FlashcardNoteResponse,
     FlashcardReviewRequest,
     UserFlashcardProgressResponse
 )
 from app.services import auth_service, flashcard_service
 
 router = APIRouter()
+
+@router.get("/cards", response_model=List[FlashcardResponse], summary="Xem flashcard hoặc các từ đã note")
+def list_flashcards(
+    deck_id: Optional[int] = Query(None, gt=0),
+    noted_only: bool = Query(False),
+    current_user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db)
+):
+    return flashcard_service.get_flashcards(db, current_user.id, deck_id, noted_only)
+
+
+@router.put("/cards/{card_id}/note", response_model=FlashcardNoteResponse, summary="Tick hoặc bỏ tick một từ")
+def set_flashcard_note(
+    card_id: int,
+    payload: FlashcardNoteRequest,
+    current_user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db)
+):
+    try:
+        return flashcard_service.set_flashcard_note(db, current_user.id, card_id, payload.is_noted)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 @router.post("/saved", response_model=FlashcardResponse, summary="Lưu từ vào bộ thẻ cá nhân")
 def save_word(card_in: FlashcardCreate, current_user: User = Depends(auth_service.get_current_user), db: Session = Depends(get_db)):
@@ -79,16 +103,16 @@ def add_card(
         raise HTTPException(status_code=404, detail="Không tìm thấy bộ thẻ Flashcard.")
     return flashcard_service.add_card_to_deck(db, deck_id=deck_id, card_in=card_in)
 
-@router.get("/review", response_model=List[FlashcardResponse], summary="Lấy danh sách thẻ Flashcard (mặc định hiển thị tất cả thẻ)")
+@router.get("/review", response_model=List[FlashcardResponse], summary="Lấy thẻ mới và thẻ đến hạn ôn")
 def get_cards_for_review(
     deck_id: Optional[int] = Query(None, description="Lọc theo bộ thẻ cụ thể"),
-    all_cards: bool = Query(True, description="Lấy tất cả thẻ để người dùng luôn xem được"),
+    all_cards: bool = Query(False, description="True để duyệt tất cả thẻ; False để ôn thẻ mới và thẻ đến hạn"),
     current_user: User = Depends(auth_service.get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Mặc định hiển thị tất cả thẻ trong bộ thẻ (kèm thông tin trạng thái nhắc nhở / đã thuộc).
-    Nếu all_cards=False thì chỉ lấy thẻ đến hạn ôn tập (Spaced Repetition).
+    Mặc định lấy thẻ mới và thẻ đến hạn ôn tập (Spaced Repetition).
+    Dùng all_cards=True để duyệt toàn bộ bộ thẻ mà không thay đổi lịch ôn.
     """
     user_id = current_user.id
     return flashcard_service.get_cards_to_review(db, user_id=user_id, deck_id=deck_id, all_cards=all_cards)
@@ -106,19 +130,6 @@ def toggle_card_reminder(
     if not deck or (not deck.is_public and deck.user_id != user_id):
         raise HTTPException(status_code=404, detail="Không tìm thấy thẻ Flashcard.")
     return flashcard_service.toggle_card_reminder(db, user_id=user_id, flashcard_id=card_id, enable=enable)
-
-@router.post("/cards/{card_id}/master", response_model=UserFlashcardProgressResponse, summary="Đánh dấu thẻ đã thuộc (không làm biến mất thẻ)")
-def mark_card_mastered(
-    card_id: int,
-    current_user: User = Depends(auth_service.get_current_user),
-    db: Session = Depends(get_db)
-):
-    user_id = current_user.id
-    card = db.get(Flashcard, card_id)
-    deck = db.get(FlashcardDeck, card.deck_id) if card else None
-    if not deck or (not deck.is_public and deck.user_id != user_id):
-        raise HTTPException(status_code=404, detail="Không tìm thấy thẻ Flashcard.")
-    return flashcard_service.mark_card_mastered(db, user_id=user_id, flashcard_id=card_id)
 
 @router.post("/cards/{card_id}/review", response_model=UserFlashcardProgressResponse, summary="Ghi nhận kết quả ôn tập một thẻ (Nhớ / Quên)")
 def submit_card_review(
