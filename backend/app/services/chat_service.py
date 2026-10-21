@@ -207,11 +207,17 @@ def generate_custom_scenario(topic: str) -> ScenarioItem:
             temperature=0.7
         )
         
-        res = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config=config
-        )
+        import concurrent.futures
+        def _call_scenario():
+            return client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config=config
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(_call_scenario)
+            res = future.result(timeout=10.0)
         
         if res and res.text:
             raw_text = res.text.strip()
@@ -473,28 +479,34 @@ def generate_chat_turn_intelligence(scenario: ScenarioItem, conversation_history
                 response_mime_type="application/json"
             )
             
-            for model_name in ["gemini-3.5-flash-lite"]:
-                try:
-                    response = client.models.generate_content(
-                        model=model_name,
-                        contents=full_prompt,
-                        config=config
-                    )
-                    if response and response.text and response.text.strip():
-                        raw_json = response.text.strip()
-                        if raw_json.startswith("```"):
-                            raw_json = re.sub(r"^```(?:json)?\s*", "", raw_json)
-                            raw_json = re.sub(r"\s*```$", "", raw_json)
-                        data = json.loads(raw_json)
-                        if "bot_reply" in data and "user_feedback" in data:
-                            uf = data["user_feedback"]
-                            # Đảm bảo nếu câu nói chuẩn (needs_improvement=False) thì không lưu trữ phân tích thừa
-                            if not uf.get("needs_improvement", False):
-                                data["user_feedback"] = {"needs_improvement": False}
-                            return data
-                except Exception as e:
-                    print(f"[Warning] Gemini generation attempt failed: {e}")
-                    continue
+            import concurrent.futures
+
+            def _call_gemini_turn():
+                return client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=full_prompt,
+                    config=config
+                )
+
+            try:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                    future = executor.submit(_call_gemini_turn)
+                    response = future.result(timeout=12.0)
+
+                if response and response.text and response.text.strip():
+                    raw_json = response.text.strip()
+                    if raw_json.startswith("```"):
+                        raw_json = re.sub(r"^```(?:json)?\s*", "", raw_json)
+                        raw_json = re.sub(r"\s*```$", "", raw_json)
+                    data = json.loads(raw_json)
+                    if "bot_reply" in data and "user_feedback" in data:
+                        uf = data["user_feedback"]
+                        # Đảm bảo nếu câu nói chuẩn (needs_improvement=False) thì không lưu trữ phân tích thừa
+                        if not uf.get("needs_improvement", False):
+                            data["user_feedback"] = {"needs_improvement": False}
+                        return data
+            except Exception as e:
+                print(f"[Warning] Chatbot intelligence Gemini API attempt failed or timed out: {e}")
         except Exception as e:
             print(f"[Warning] Chatbot intelligence Gemini API failed: {e}")
 

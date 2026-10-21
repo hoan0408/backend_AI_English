@@ -148,8 +148,10 @@ def fetch_from_free_dict_api(word: str) -> Optional[dict]:
         return None
 
 def translate_word_quick_gemini(client, word: str, definition_en: str, example_en: str) -> tuple[str, str]:
-    """Dịch nhanh nghĩa tiếng Việt và câu ví dụ bằng Gemini với prompt cực ngắn để tiết kiệm thời gian (<1s)"""
-    try:
+    """Dịch nhanh nghĩa tiếng Việt và câu ví dụ bằng Gemini với prompt cực ngắn và timeout 5s để không bao giờ bị treo request"""
+    import concurrent.futures
+
+    def _call():
         prompt = (
             f"Dịch từ tiếng Anh \"{word}\" (định nghĩa: {definition_en}) và câu ví dụ: \"{example_en}\" sang tiếng Việt ngắn gọn, chuẩn xác.\n"
             f"Chỉ trả về JSON thuần:\n"
@@ -163,8 +165,14 @@ def translate_word_quick_gemini(client, word: str, definition_en: str, example_e
         if res and res.text:
             data = json.loads(res.text.strip())
             return data.get("meaning_vi", "Nghĩa tiếng Anh"), data.get("example_translation", "")
-    except Exception:
-        pass
+        return "Nghĩa từ tiếng Anh", ""
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(_call)
+            return future.result(timeout=5.0)
+    except Exception as e:
+        print(f"[Warning] Quick translate Gemini timed out or failed: {e}")
     return "Nghĩa từ tiếng Anh", ""
 
 def ai_lookup_and_create_word(db: Session, word: str) -> Optional[DictionaryWord]:
@@ -214,12 +222,15 @@ def ai_lookup_and_create_word(db: Session, word: str) -> Optional[DictionaryWord
         )
         return create_word(db, word_in)
 
-    # Bước 2: Nếu Free Dictionary API không có (cụm từ, thành ngữ hoặc tiếng Việt), gọi Gemini AI
+    # Bước 2: Nếu Free Dictionary API không có (cụm từ, thành ngữ hoặc tiếng Việt), gọi Gemini AI có timeout bảo vệ 12s
     if not client:
         return None
 
     try:
-        prompt = f"""Provide a comprehensive English dictionary entry for the English word or phrase: "{clean_word}".
+        import concurrent.futures
+
+        def _call_gemini_full():
+            prompt = f"""Provide a comprehensive English dictionary entry for the English word or phrase: "{clean_word}".
 Return ONLY a valid JSON object matching this schema:
 {{
   "word": "{clean_word}",
@@ -232,13 +243,20 @@ Return ONLY a valid JSON object matching this schema:
   "level": "<A1|A2|B1|B2|C1|C2>"
 }}"""
 
-        res = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config={"response_mime_type": "application/json"}
-        )
-        if res and res.text:
-            data = json.loads(res.text)
+            res = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config={"response_mime_type": "application/json"}
+            )
+            if res and res.text:
+                return json.loads(res.text)
+            return None
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(_call_gemini_full)
+            data = future.result(timeout=12.0)
+
+        if data:
             word_in = DictionaryWordCreate(
                 word=data.get("word", clean_word),
                 ipa=data.get("ipa"),
@@ -251,5 +269,5 @@ Return ONLY a valid JSON object matching this schema:
             )
             return create_word(db, word_in)
     except Exception as e:
-        print(f"[Warning] AI Dictionary Lookup failed: {e}")
+        print(f"[Warning] AI Dictionary Lookup failed or timed out: {e}")
     return None

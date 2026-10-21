@@ -164,7 +164,7 @@ def evaluate_writing_with_llm(text: str, prompt: Optional[str] = None, task_type
 
             prompt = build_writing_prompt(text, task_prompt, task_type)
             response = None
-            for model_name in ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]:
+            for model_name in ["gemini-3.5-flash-lite"]:
 
                 try:
                     response = client.models.generate_content(
