@@ -19,6 +19,8 @@ class DictionaryWordCreate(DictionaryWordBase):
 class DictionaryWordResponse(DictionaryWordBase):
     id: int
     created_at: Optional[datetime] = None
+    suggested_correction: Optional[str] = None
+    original_query: Optional[str] = None
 
     class Config:
         from_attributes = True

@@ -3,6 +3,7 @@ import re
 import urllib.request
 import urllib.parse
 import concurrent.futures
+import difflib
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, case
@@ -12,6 +13,105 @@ from app.schemas.dictionary import DictionaryWordCreate
 
 # Fast in-memory cache to answer repeated lookups in 0.1ms without hitting Cloud MySQL
 _search_cache = {}
+
+# In-memory word list for sub-millisecond typo detection
+_all_vocab_words: Optional[List[str]] = None
+
+COMMON_TYPOS = {
+    "helo": "hello",
+    "hellow": "hello",
+    "sympthy": "sympathy",
+    "sympthon": "symptom",
+    "sympthom": "symptom",
+    "sympthoms": "symptoms",
+    "teh": "the",
+    "wrok": "work",
+    "writting": "writing",
+    "definately": "definitely",
+    "definate": "definite",
+    "definetly": "definitely",
+    "langauge": "language",
+    "fluncy": "fluency",
+    "resiliant": "resilient",
+    "recieve": "receive",
+    "recieved": "received",
+    "seperate": "separate",
+    "untill": "until",
+    "truely": "truly",
+    "occured": "occurred",
+    "occuring": "occurring",
+    "beleive": "believe",
+    "belive": "believe",
+    "goverment": "government",
+    "enviroment": "environment",
+    "accomodate": "accommodate",
+    "tommorow": "tomorrow",
+    "tomorow": "tomorrow",
+    "recommand": "recommend",
+    "sucess": "success",
+    "succesful": "successful",
+    "pronounciation": "pronunciation",
+    "pronounciate": "pronounce",
+    "neccessary": "necessary",
+    "necessery": "necessary",
+    "embarass": "embarrass",
+    "maintainance": "maintenance",
+    "experiance": "experience",
+    "libary": "library",
+    "colleague": "colleague",
+    "collaegue": "colleague",
+    "knowlege": "knowledge",
+    "occassion": "occasion",
+    "fourty": "forty",
+    "calender": "calendar",
+    "grammer": "grammar",
+    "seige": "siege",
+    "peice": "piece",
+    "acheive": "achieve",
+    "buisness": "business",
+    "busines": "business",
+    "wierd": "weird",
+    "foriegn": "foreign",
+    "freind": "friend",
+    "thier": "their",
+    "begining": "beginning",
+    "existense": "existence",
+    "persue": "pursue",
+    "refered": "referred",
+}
+
+def get_all_vocab_words(db: Session) -> List[str]:
+    global _all_vocab_words
+    if _all_vocab_words is None:
+        rows = db.query(DictionaryWord.word).all()
+        _all_vocab_words = [r[0].strip().lower() for r in rows if r[0]]
+    return _all_vocab_words
+
+def check_spelling_suggestion(db: Session, keyword: str) -> Optional[str]:
+    """
+    Phát hiện và gợi ý từ đúng cho lỗi chính tả (autocorrect / spell-suggestion):
+    1. Ưu tiên danh sách COMMON_TYPOS đối với các lỗi phổ biến (helo -> hello, sympthy -> sympathy).
+    2. Nếu từ chưa có trong CSDL, dùng difflib đối chiếu 3,000+ từ vựng chuẩn (< 4ms).
+    """
+    clean = keyword.strip().lower()
+    if not clean or len(clean) < 3 or " " in clean:
+        return None
+
+    # Ưu tiên các lỗi chính tả phổ biến hoặc các từ bị nhầm lẫn
+    if clean in COMMON_TYPOS:
+        return COMMON_TYPOS[clean]
+
+    all_words = get_all_vocab_words(db)
+    # Nếu từ đã tồn tại chuẩn trong CSDL, không cần sửa
+    if clean in all_words:
+        return None
+
+    # Tìm kiếm từ vựng gần đúng nhất với độ tương đồng >= 0.74
+    matches = difflib.get_close_matches(clean, all_words, n=1, cutoff=0.74)
+    if matches and matches[0] != clean:
+        return matches[0]
+
+    return None
 
 def search_words(db: Session, keyword: str, limit: int = 20) -> List[DictionaryWord]:
     """

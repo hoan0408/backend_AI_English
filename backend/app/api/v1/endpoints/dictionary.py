@@ -16,6 +16,7 @@ router = APIRouter()
 def search_dictionary(
     q: str = Query(..., min_length=1, description="Từ tiếng Anh hoặc nghĩa tiếng Việt cần tra cứu"),
     auto_ai: bool = Query(False, description="Nếu từ chưa có trong DB, tự động dùng Gemini AI phân tích và lưu từ mới"),
+    raw: bool = Query(False, description="Nếu bật raw=true, tìm kiếm trực tiếp không tự động sửa lỗi chính tả"),
     limit: int = Query(20, ge=1, le=100),
     current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
     db: Session = Depends(get_db)
@@ -23,13 +24,26 @@ def search_dictionary(
     """
     Tra cứu từ vựng theo từ tiếng Anh hoặc nghĩa tiếng Việt.
     Nếu bật `auto_ai=true` và từ chưa có, AI Gemini sẽ tự động định nghĩa từ và lưu vào CSDL.
+    Tự động nhận diện lỗi chính tả (spell-correction) và trả về từ gợi ý kèm cờ suggested_correction.
     """
-    words = dictionary_service.search_words(db, keyword=q, limit=limit)
+    clean_q = q.strip()
+    suggestion = None
+    if not raw:
+        suggestion = dictionary_service.check_spelling_suggestion(db, clean_q)
+
+    search_kw = suggestion if suggestion else clean_q
+    words = dictionary_service.search_words(db, keyword=search_kw, limit=limit)
 
     if not words and auto_ai:
-        ai_word = dictionary_service.ai_lookup_and_create_word(db, word=q)
+        ai_word = dictionary_service.ai_lookup_and_create_word(db, word=search_kw)
         if ai_word:
             words = [ai_word]
+
+    # Nếu có gợi ý sửa lỗi chính tả, gán metadata gợi ý vào kết quả
+    if suggestion and words:
+        for w in words:
+            setattr(w, "suggested_correction", suggestion)
+            setattr(w, "original_query", clean_q)
 
     # Nếu tìm thấy chính xác và có user đăng nhập, ghi nhận lịch sử
     if current_user and words:
@@ -40,6 +54,7 @@ def search_dictionary(
 @router.get("/ai-lookup", response_model=DictionaryWordResponse, summary="Tra từ điển thông minh bằng AI Gemini (tự động phân tích & lưu từ)")
 def ai_lookup_word(
     word: str = Query(..., min_length=1, description="Từ tiếng Anh cần tra cứu"),
+    raw: bool = Query(False, description="Nếu bật raw=true, không tự động sửa lỗi chính tả"),
     current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
     db: Session = Depends(get_db)
 ):
@@ -47,9 +62,20 @@ def ai_lookup_word(
     Tra từ thông minh: nếu từ đã có trong CSDL sẽ trả về ngay.
     Nếu chưa có, AI Gemini sẽ tự động tra cứu, phiên âm IPA, dịch nghĩa tiếng Việt, sinh ví dụ thực tế và lưu vào hệ thống.
     """
-    result = dictionary_service.ai_lookup_and_create_word(db, word=word)
+    clean_word = word.strip()
+    suggestion = None
+    if not raw:
+        suggestion = dictionary_service.check_spelling_suggestion(db, clean_word)
+
+    lookup_target = suggestion if suggestion else clean_word
+    result = dictionary_service.ai_lookup_and_create_word(db, word=lookup_target)
     if not result:
         raise HTTPException(status_code=404, detail="Không thể phân tích từ vựng này qua AI. Vui lòng kiểm tra lại từ khóa.")
+
+    if suggestion:
+        setattr(result, "suggested_correction", suggestion)
+        setattr(result, "original_query", clean_word)
+
     if current_user:
         dictionary_service.record_search_history(db, user_id=current_user.id, word_id=result.id)
     return result
