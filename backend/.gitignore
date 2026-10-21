@@ -11,6 +11,9 @@ venv/
 env/
 ENV/
 .venv/
+*.db
+*.sqlite
+*.sqlite3
 
 # Audio test files (nếu không muốn đẩy lên)
 *.wav
