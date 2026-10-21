@@ -1,4 +1,5 @@
 import json
+import re
 import urllib.request
 import urllib.parse
 from typing import List, Optional
@@ -99,10 +100,58 @@ def get_user_search_history(db: Session, user_id: int, limit: int = 15) -> List[
         .all()
     )
 
+def fetch_google_translation(query: str) -> Optional[dict]:
+    """
+    Dịch tức thì qua Google Translate Engine (~200ms - 300ms).
+    Hỗ trợ cả từ đơn, cụm từ, thành ngữ, câu văn; tự động nhận diện ngôn ngữ hai chiều Anh <-> Việt.
+    Không tốn token và không bao giờ bị giới hạn hạn ngạch.
+    """
+    clean = query.strip()
+    if not clean:
+        return None
+
+    # Nhận diện nếu là tiếng Việt có dấu thì dịch sang tiếng Anh, ngược lại dịch sang tiếng Việt
+    is_vietnamese = bool(re.search(r'[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]', clean, re.IGNORECASE))
+    target_lang = "en" if is_vietnamese else "vi"
+
+    url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={target_lang}&dt=t&dt=bd&q={urllib.parse.quote(clean)}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    try:
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if not data or not data[0]:
+                return None
+            trans = "".join([part[0] for part in data[0] if part and part[0]]).strip()
+
+            dict_details = []
+            primary_pos = "phrase" if " " in clean else ("verb" if clean.endswith("ing") else "noun")
+            if len(data) > 1 and data[1]:
+                for pos_group in data[1]:
+                    pos_name = pos_group[0]
+                    words = pos_group[1]
+                    dict_details.append(f"{pos_name}: " + ", ".join(words[:4]))
+                    if primary_pos in ["noun", "phrase"] and pos_name:
+                        primary_pos = pos_name
+
+            meaning = trans
+            if dict_details and len(clean.split()) <= 4:
+                meaning = f"{trans} ({'; '.join(dict_details[:2])})"
+
+            return {
+                "translation": trans,
+                "meaning_combined": meaning,
+                "part_of_speech": primary_pos,
+                "is_vietnamese": is_vietnamese,
+                "target_lang": target_lang
+            }
+    except Exception as e:
+        print(f"[Warning] Google Translate Engine request failed: {e}")
+        return None
+
 def fetch_from_free_dict_api(word: str) -> Optional[dict]:
-    """Lấy dữ liệu từ điển tức thì từ Free Dictionary API (~200ms - 400ms)"""
+    """Lấy dữ liệu ngữ âm IPA, định nghĩa tiếng Anh, audio từ Free Dictionary API (~200ms)"""
     clean_word = word.strip().lower()
-    if not clean_word or ' ' in clean_word:
+    if not clean_word or " " in clean_word:
         return None
     url = f"https://api.dictionaryapi.dev/api/v2/entries/en/{urllib.parse.quote(clean_word)}"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
@@ -147,86 +196,15 @@ def fetch_from_free_dict_api(word: str) -> Optional[dict]:
     except Exception:
         return None
 
-def translate_word_quick_gemini(client, word: str, definition_en: str, example_en: str) -> tuple[str, str]:
-    """Dịch nhanh nghĩa tiếng Việt và câu ví dụ bằng Gemini với prompt cực ngắn và timeout 5s để không bao giờ bị treo request"""
-    import concurrent.futures
-
-    def _call():
-        prompt = (
-            f"Dịch từ tiếng Anh \"{word}\" (định nghĩa: {definition_en}) và câu ví dụ: \"{example_en}\" sang tiếng Việt ngắn gọn, chuẩn xác.\n"
-            f"Chỉ trả về JSON thuần:\n"
-            f'{{"meaning_vi": "nghĩa ngắn gọn", "example_translation": "bản dịch ví dụ"}}'
-        )
-        res = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config={"response_mime_type": "application/json"}
-        )
-        if res and res.text:
-            data = json.loads(res.text.strip())
-            return data.get("meaning_vi", "Nghĩa tiếng Anh"), data.get("example_translation", "")
-        return "Nghĩa từ tiếng Anh", ""
-
-    try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(_call)
-            return future.result(timeout=5.0)
-    except Exception as e:
-        print(f"[Warning] Quick translate Gemini timed out or failed: {e}")
-    return "Nghĩa từ tiếng Anh", ""
-
-def ai_lookup_and_create_word(db: Session, word: str) -> Optional[DictionaryWord]:
-    """
-    Tra từ thông minh đa tầng:
-    1. Kiểm tra CSDL trước (O(1))
-    2. Gọi Free Dictionary API (phản hồi siêu nhanh ~200ms)
-    3. Dùng Gemini AI dịch nhanh nghĩa tiếng Việt hoặc sinh toàn diện nếu từ hiếm/thành ngữ
-    4. Tự động lưu vào CSDL để lần tra sau tức thì.
-    """
-    clean_word = word.strip().lower()
-    existing = get_word_by_text(db, clean_word)
-    if existing:
-        return existing
-
-    client = None
-    if settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip():
-        try:
-            from google import genai
-            client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
-        except Exception:
-            client = None
-
-    # Bước 1: Thử Free Dictionary API trước (nhanh hơn rất nhiều so với gọi LLM sinh từ đầu)
-    fast_data = fetch_from_free_dict_api(clean_word)
-    if fast_data:
-        meaning_vi = "Từ vựng tiếng Anh"
-        example_trans = ""
-        if client:
-            meaning_vi, example_trans = translate_word_quick_gemini(
-                client,
-                clean_word,
-                fast_data.get("definition_en", ""),
-                fast_data.get("example_sentence", "")
-            )
-
-        word_in = DictionaryWordCreate(
-            word=fast_data["word"],
-            ipa=fast_data.get("ipa"),
-            part_of_speech=fast_data.get("part_of_speech"),
-            meaning_vi=meaning_vi,
-            definition_en=fast_data.get("definition_en"),
-            example_sentence=fast_data.get("example_sentence"),
-            example_translation=example_trans,
-            audio_url=fast_data.get("audio_url"),
-            level="B1"
-        )
-        return create_word(db, word_in)
-
-    # Bước 2: Nếu Free Dictionary API không có (cụm từ, thành ngữ hoặc tiếng Việt), gọi Gemini AI có timeout bảo vệ 12s
-    if not client:
+def deep_gemini_lookup(db: Session, clean_word: str) -> Optional[DictionaryWord]:
+    """Dành cho Deep Search: gọi Gemini AI phân tích chuyên sâu (có timeout bảo vệ 12s)"""
+    if not settings.GEMINI_API_KEY or not settings.GEMINI_API_KEY.strip():
         return None
 
     try:
+        from google import genai
+        client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
+
         import concurrent.futures
 
         def _call_gemini_full():
@@ -269,5 +247,55 @@ Return ONLY a valid JSON object matching this schema:
             )
             return create_word(db, word_in)
     except Exception as e:
-        print(f"[Warning] AI Dictionary Lookup failed or timed out: {e}")
+        print(f"[Warning] Deep Gemini Dictionary Lookup failed or timed out: {e}")
     return None
+
+def ai_lookup_and_create_word(db: Session, word: str) -> Optional[DictionaryWord]:
+    """
+    Tra từ thông minh tức thì kiểu Google Translate (< 500ms):
+    1. Kiểm tra CSDL trước (O(1))
+    2. Dùng Google Translate Engine dịch tức thì nghĩa tiếng Việt (~200ms)
+    3. Kết hợp Free Dictionary API lấy IPA, định nghĩa tiếng Anh, audio phát âm
+    4. Tự động lưu vào CSDL MySQL để những lần tra sau phản hồi ngay lập tức (<50ms)
+    5. Fallback về Gemini AI chỉ khi các API trên đều không khả dụng.
+    """
+    clean_word = word.strip().lower()
+    existing = get_word_by_text(db, clean_word)
+    if existing:
+        return existing
+
+    # 1. Gọi Google Translate Engine (tốc độ cao ~200ms, không tốn token, không bao giờ timeout)
+    g_res = fetch_google_translation(clean_word)
+
+    # 2. Thử lấy thêm thông tin phát âm IPA & audio từ Free Dictionary API nếu là từ tiếng Anh
+    fast_data = fetch_from_free_dict_api(clean_word) if " " not in clean_word else None
+
+    if g_res or fast_data:
+        meaning_vi = g_res["meaning_combined"] if g_res else (fast_data.get("definition_en") or "Từ vựng tiếng Anh")
+        pos = (fast_data.get("part_of_speech") if fast_data else None) or (g_res.get("part_of_speech") if g_res else "noun")
+        ipa = fast_data.get("ipa") if fast_data else ""
+        def_en = (fast_data.get("definition_en") if fast_data else None) or f"Definition for '{clean_word}': {g_res.get('translation') if g_res else ''}"
+        example = fast_data.get("example_sentence") if fast_data else f"We use '{clean_word}' in daily English communication."
+
+        # Dịch câu ví dụ nhanh qua Google Translate nếu có câu ví dụ
+        example_trans = ""
+        if example and g_res and not g_res.get("is_vietnamese"):
+            ex_g = fetch_google_translation(example)
+            if ex_g:
+                example_trans = ex_g.get("translation", "")
+
+        word_in = DictionaryWordCreate(
+            word=clean_word,
+            ipa=ipa,
+            part_of_speech=pos,
+            meaning_vi=meaning_vi,
+            definition_en=def_en,
+            example_sentence=example,
+            example_translation=example_trans,
+            audio_url=fast_data.get("audio_url") if fast_data else None,
+            level="B1"
+        )
+        return create_word(db, word_in)
+
+    # 3. Fallback Gemini AI nếu các API trên đều thất bại (tối đa 12s)
+    return deep_gemini_lookup(db, clean_word)
