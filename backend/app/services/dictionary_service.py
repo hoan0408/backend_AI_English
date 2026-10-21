@@ -113,11 +113,31 @@ def check_spelling_suggestion(db: Session, keyword: str) -> Optional[str]:
 
     return None
 
-def search_words(db: Session, keyword: str, limit: int = 20) -> List[DictionaryWord]:
+def word_to_dict(w: DictionaryWord) -> dict:
+    if isinstance(w, dict):
+        return dict(w)
+    return {
+        "id": w.id,
+        "word": w.word,
+        "ipa": w.ipa,
+        "part_of_speech": w.part_of_speech,
+        "meaning_vi": w.meaning_vi,
+        "definition_en": w.definition_en,
+        "example_sentence": w.example_sentence,
+        "example_translation": w.example_translation,
+        "audio_url": w.audio_url,
+        "level": w.level or "A1",
+        "created_at": w.created_at,
+        "suggested_correction": getattr(w, "suggested_correction", None),
+        "original_query": getattr(w, "original_query", None),
+    }
+
+def search_words(db: Session, keyword: str, limit: int = 20) -> List[dict]:
     """
     Tìm kiếm từ điển siêu tốc với 1 round-trip duy nhất:
     1. Kiểm tra cache bộ nhớ RAM trước (< 0.1ms)
     2. Một truy vấn SQL duy nhất kết hợp ORDER BY CASE (Exact -> Prefix -> Contains)
+    3. Trả về dict thuần túy để tránh lỗi DetachedInstanceError khi session đóng/commit
     """
     clean_kw = keyword.strip()
     if not clean_kw:
@@ -125,7 +145,7 @@ def search_words(db: Session, keyword: str, limit: int = 20) -> List[DictionaryW
 
     cache_key = clean_kw.lower()
     if cache_key in _search_cache:
-        return _search_cache[cache_key]
+        return [dict(x) for x in _search_cache[cache_key][:limit]]
 
     # Một câu truy vấn duy nhất với ORDER BY CASE tối ưu Index
     results = (
@@ -149,12 +169,14 @@ def search_words(db: Session, keyword: str, limit: int = 20) -> List[DictionaryW
         .all()
     )
 
-    if results:
-        _search_cache[cache_key] = results
+    dict_results = [word_to_dict(w) for w in results]
+
+    if dict_results:
+        _search_cache[cache_key] = dict_results
         if len(_search_cache) > 2000:
             _search_cache.pop(next(iter(_search_cache)))
 
-    return results
+    return [dict(x) for x in dict_results]
 
 def get_word_by_id(db: Session, word_id: int) -> Optional[DictionaryWord]:
     return db.query(DictionaryWord).filter(DictionaryWord.id == word_id).first()
@@ -178,8 +200,8 @@ def create_word(db: Session, word_in: DictionaryWordCreate) -> DictionaryWord:
     db.add(word_obj)
     db.commit()
 
-    # Cập nhật ngay vào cache bộ nhớ RAM
-    _search_cache[word_in.word.strip().lower()] = [word_obj]
+    # Cập nhật ngay vào cache bộ nhớ RAM dưới dạng dict an toàn
+    _search_cache[word_in.word.strip().lower()] = [word_to_dict(word_obj)]
     return word_obj
 
 def record_search_history(db: Session, user_id: int, word_id: int) -> UserSearchHistory:

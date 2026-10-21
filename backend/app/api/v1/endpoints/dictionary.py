@@ -37,17 +37,22 @@ def search_dictionary(
     if not words and auto_ai:
         ai_word = dictionary_service.ai_lookup_and_create_word(db, word=search_kw)
         if ai_word:
-            words = [ai_word]
+            words = [dictionary_service.word_to_dict(ai_word)]
 
     # Nếu có gợi ý sửa lỗi chính tả, gán metadata gợi ý vào kết quả
     if suggestion and words:
         for w in words:
-            setattr(w, "suggested_correction", suggestion)
-            setattr(w, "original_query", clean_q)
+            if isinstance(w, dict):
+                w["suggested_correction"] = suggestion
+                w["original_query"] = clean_q
+            else:
+                setattr(w, "suggested_correction", suggestion)
+                setattr(w, "original_query", clean_q)
 
     # Nếu tìm thấy chính xác và có user đăng nhập, ghi nhận lịch sử
     if current_user and words:
-        dictionary_service.record_search_history(db, user_id=current_user.id, word_id=words[0].id)
+        first_id = words[0]["id"] if isinstance(words[0], dict) else words[0].id
+        dictionary_service.record_search_history(db, user_id=current_user.id, word_id=first_id)
 
     return words
 
@@ -72,13 +77,14 @@ def ai_lookup_word(
     if not result:
         raise HTTPException(status_code=404, detail="Không thể phân tích từ vựng này qua AI. Vui lòng kiểm tra lại từ khóa.")
 
+    dict_res = dictionary_service.word_to_dict(result)
     if suggestion:
-        setattr(result, "suggested_correction", suggestion)
-        setattr(result, "original_query", clean_word)
+        dict_res["suggested_correction"] = suggestion
+        dict_res["original_query"] = clean_word
 
     if current_user:
-        dictionary_service.record_search_history(db, user_id=current_user.id, word_id=result.id)
-    return result
+        dictionary_service.record_search_history(db, user_id=current_user.id, word_id=dict_res["id"])
+    return dict_res
 
 @router.get("/words/{word_id}", response_model=DictionaryWordResponse, summary="Xem chi tiết một từ trong từ điển")
 def get_word_detail(
