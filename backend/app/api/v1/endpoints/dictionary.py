@@ -17,6 +17,7 @@ def search_dictionary(
     q: str = Query(..., min_length=1, description="Từ tiếng Anh hoặc nghĩa tiếng Việt cần tra cứu"),
     auto_ai: bool = Query(False, description="Nếu từ chưa có trong DB, tự động dùng Gemini AI phân tích và lưu từ mới"),
     raw: bool = Query(False, description="Nếu bật raw=true, tìm kiếm trực tiếp không tự động sửa lỗi chính tả"),
+    record_history: bool = Query(False, description="Chỉ ghi nhận lịch sử khi người dùng nhấn tìm kiếm chính thức hoặc chọn từ"),
     limit: int = Query(20, ge=1, le=100),
     current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
     db: Session = Depends(get_db)
@@ -39,8 +40,8 @@ def search_dictionary(
         if ai_word:
             words = [dictionary_service.word_to_dict(ai_word)]
 
-    # Nếu có gợi ý sửa lỗi chính tả, gán metadata gợi ý vào kết quả
-    if suggestion and words:
+    # Nếu có gợi ý sửa lỗi chính tả và từ gợi ý khác với từ người dùng gõ
+    if suggestion and words and suggestion.strip().lower() != clean_q.strip().lower():
         for w in words:
             if isinstance(w, dict):
                 w["suggested_correction"] = suggestion
@@ -49,8 +50,8 @@ def search_dictionary(
                 setattr(w, "suggested_correction", suggestion)
                 setattr(w, "original_query", clean_q)
 
-    # Nếu tìm thấy chính xác và có user đăng nhập, ghi nhận lịch sử
-    if current_user and words:
+    # Chỉ ghi nhận lịch sử khi record_history=True (tìm kiếm chính thức hoặc click chọn từ)
+    if record_history and current_user and words:
         first_id = words[0]["id"] if isinstance(words[0], dict) else words[0].id
         dictionary_service.record_search_history(db, user_id=current_user.id, word_id=first_id)
 

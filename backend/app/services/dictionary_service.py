@@ -4,6 +4,7 @@ import urllib.request
 import urllib.parse
 import concurrent.futures
 import difflib
+from datetime import datetime
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, case
@@ -205,19 +206,38 @@ def create_word(db: Session, word_in: DictionaryWordCreate) -> DictionaryWord:
     return word_obj
 
 def record_search_history(db: Session, user_id: int, word_id: int) -> UserSearchHistory:
+    existing = db.query(UserSearchHistory).filter(
+        UserSearchHistory.user_id == user_id,
+        UserSearchHistory.word_id == word_id
+    ).first()
+    if existing:
+        existing.searched_at = datetime.utcnow()
+        db.commit()
+        db.refresh(existing)
+        return existing
     history = UserSearchHistory(user_id=user_id, word_id=word_id)
     db.add(history)
     db.commit()
+    db.refresh(history)
     return history
 
 def get_user_search_history(db: Session, user_id: int, limit: int = 15) -> List[UserSearchHistory]:
-    return (
+    records = (
         db.query(UserSearchHistory)
         .filter(UserSearchHistory.user_id == user_id)
         .order_by(UserSearchHistory.searched_at.desc())
-        .limit(limit)
+        .limit(limit * 3)
         .all()
     )
+    seen_words = set()
+    unique_records = []
+    for r in records:
+        if r.word_id not in seen_words:
+            seen_words.add(r.word_id)
+            unique_records.append(r)
+            if len(unique_records) >= limit:
+                break
+    return unique_records
 
 def fetch_google_translation(query: str) -> Optional[dict]:
     """
