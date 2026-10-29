@@ -208,37 +208,39 @@ def generate_custom_scenario(topic: str) -> ScenarioItem:
         )
         
         import concurrent.futures
-        def _call_scenario():
-            return client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=prompt,
-                config=config
-            )
+        candidate_models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
+        for model_name in candidate_models:
+            def _call_scenario(m=model_name):
+                return client.models.generate_content(
+                    model=m,
+                    contents=prompt,
+                    config=config
+                )
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(_call_scenario)
-            res = future.result(timeout=10.0)
-        
-        if res and res.text:
-            raw_text = res.text.strip()
-            if raw_text.startswith("```"):
-                raw_text = raw_text.split("\n", 1)[1]
-            if raw_text.endswith("```"):
-                raw_text = raw_text.rsplit("\n", 1)[0]
-            data = json.loads(raw_text.strip())
-            
-            created_item = ScenarioItem(
-                id=f"custom_{uuid.uuid4().hex[:8]}",
-                title=data.get("title", f"Custom: {cleaned_topic[:60]}"),
-                description=data.get("description", f"Thực hành giao tiếp tiếng Anh theo chủ đề: {cleaned_topic}"),
-                bot_role=data.get("bot_role", "Native English Speaker"),
-                user_role=data.get("user_role", "English Learner"),
-                starter_message=data.get("starter_message", f"Hello! Let's talk about {cleaned_topic}."),
-                category="custom"
-            )
-            SCENARIOS[created_item.id] = created_item
-            SCENARIO_VOICES[created_item.id] = "en-US-JennyNeural"
-            return created_item
+            try:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                    future = executor.submit(_call_scenario)
+                    res = future.result(timeout=8.0)
+
+                if res and res.text:
+                    data = extract_json_object(res.text)
+
+                    created_item = ScenarioItem(
+                        id=f"custom_{uuid.uuid4().hex[:8]}",
+                        title=data.get("title", f"Custom: {cleaned_topic[:60]}"),
+                        description=data.get("description", f"Thực hành giao tiếp tiếng Anh theo chủ đề: {cleaned_topic}"),
+                        bot_role=data.get("bot_role", "Native English Speaker"),
+                        user_role=data.get("user_role", "English Learner"),
+                        starter_message=data.get("starter_message", f"Hello! Let's talk about {cleaned_topic}."),
+                        category="custom"
+                    )
+                    SCENARIOS[created_item.id] = created_item
+                    SCENARIO_VOICES[created_item.id] = "en-US-JennyNeural"
+                    return created_item
+            except Exception as m_err:
+                err_msg = f"{type(m_err).__name__}: {m_err}" if str(m_err) else type(m_err).__name__
+                print(f"[Warning] Custom scenario model {model_name} failed: {err_msg}")
+                continue
     except Exception as e:
         print(f"[Warning] Failed to generate custom scenario with Gemini: {e}")
         
@@ -428,6 +430,43 @@ def fallback_chat_turn_intelligence(scenario: ScenarioItem, conversation_history
         "user_feedback": user_feedback_data
     }
 
+def extract_json_object(text: str) -> Optional[Dict[str, Any]]:
+    if not text:
+        return None
+    clean = text.strip()
+    try:
+        return json.loads(clean)
+    except Exception:
+        pass
+
+    m = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", clean)
+    if m:
+        try:
+            return json.loads(m.group(1))
+        except Exception:
+            pass
+
+    start = clean.find("{")
+    end = clean.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        try:
+            return json.loads(clean[start:end+1])
+        except Exception:
+            pass
+
+    # Regex extraction as ultimate safeguard
+    reply = re.search(r'"bot_reply"\s*:\s*"((?:[^"\\]|\\.)*)"', clean)
+    trans = re.search(r'"bot_translation_vi"\s*:\s*"((?:[^"\\]|\\.)*)"', clean)
+    sugg = re.search(r'"suggested_answer"\s*:\s*"((?:[^"\\]|\\.)*)"', clean)
+    if reply:
+        return {
+            "bot_reply": reply.group(1),
+            "bot_translation_vi": trans.group(1) if trans else "",
+            "suggested_answer": sugg.group(1) if sugg else "",
+            "user_feedback": {"needs_improvement": False}
+        }
+    return None
+
 def generate_chat_turn_intelligence(scenario: ScenarioItem, conversation_history: List[ChatMessage], latest_user_msg: str) -> Dict[str, Any]:
     """Sinh toàn bộ phản hồi hội thoại, bản dịch tiếng Việt, gợi ý câu trả lời và phân tích sư phạm lỗi câu trong 1 lần gọi Gemini với tốc độ cao"""
     client = get_gemini_client()
@@ -474,39 +513,39 @@ def generate_chat_turn_intelligence(scenario: ScenarioItem, conversation_history
             full_prompt = f"{system_instruction}\n\nRecent Conversation:\n" + "\n".join(dialogue_lines) + f"\n\nJSON Output:"
             
             config = types.GenerateContentConfig(
-                max_output_tokens=220,
+                max_output_tokens=600,
                 temperature=0.6,
                 response_mime_type="application/json"
             )
             
             import concurrent.futures
 
-            def _call_gemini_turn():
-                return client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
-                    contents=full_prompt,
-                    config=config
-                )
+            candidate_models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+            for model_name in candidate_models:
+                def _call_gemini_turn(m=model_name):
+                    return client.models.generate_content(
+                        model=m,
+                        contents=full_prompt,
+                        config=config
+                    )
 
-            try:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(_call_gemini_turn)
-                    response = future.result(timeout=12.0)
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                        future = executor.submit(_call_gemini_turn)
+                        response = future.result(timeout=6.0)
 
-                if response and response.text and response.text.strip():
-                    raw_json = response.text.strip()
-                    if raw_json.startswith("```"):
-                        raw_json = re.sub(r"^```(?:json)?\s*", "", raw_json)
-                        raw_json = re.sub(r"\s*```$", "", raw_json)
-                    data = json.loads(raw_json)
-                    if "bot_reply" in data and "user_feedback" in data:
-                        uf = data["user_feedback"]
-                        # Đảm bảo nếu câu nói chuẩn (needs_improvement=False) thì không lưu trữ phân tích thừa
-                        if not uf.get("needs_improvement", False):
-                            data["user_feedback"] = {"needs_improvement": False}
-                        return data
-            except Exception as e:
-                print(f"[Warning] Chatbot intelligence Gemini API attempt failed or timed out: {e}")
+                    if response and response.text and response.text.strip():
+                        data = extract_json_object(response.text)
+                        if data and "bot_reply" in data and "user_feedback" in data:
+                            uf = data["user_feedback"]
+                            # Đảm bảo nếu câu nói chuẩn (needs_improvement=False) thì không lưu trữ phân tích thừa
+                            if not uf.get("needs_improvement", False):
+                                data["user_feedback"] = {"needs_improvement": False}
+                            return data
+                except Exception as m_err:
+                    err_msg = f"{type(m_err).__name__}: {m_err}" if str(m_err) else type(m_err).__name__
+                    print(f"[Warning] Chatbot intelligence Gemini model {model_name} attempt failed or timed out: {err_msg}")
+                    continue
         except Exception as e:
             print(f"[Warning] Chatbot intelligence Gemini API failed: {e}")
 
@@ -552,7 +591,7 @@ def generate_bot_audio(text: str, voice: str = "en-US-JennyNeural") -> Optional[
 
         pool = get_tts_pool()
         future = pool.submit(asyncio.run, _save_edge_tts_file(cleaned, voice, filepath))
-        future.result(timeout=1.0)
+        future.result(timeout=6.0)
 
         if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
             return f"/static/audio/chat/{filename}"
