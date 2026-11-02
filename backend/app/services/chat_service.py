@@ -792,7 +792,13 @@ def send_chat_voice_message(
     if not conv:
         return None
 
-    # 1. Lưu file âm thanh của người dùng
+    # 1. Tự động sửa lỗi header WebM nếu client gửi thừa bytes rác đầu file (EBML header auto-repair)
+    if original_filename.lower().endswith(".webm") and not audio_bytes.startswith(b"\x1a\x45\xdf\xa3"):
+        ebml_pos = audio_bytes.find(b"\x1a\x45\xdf\xa3")
+        if ebml_pos > 0:
+            print(f"[Audio Auto-Repair] Tìm thấy header WebM tại byte {ebml_pos}, tự động cắt bỏ {ebml_pos} bytes thừa đầu file.")
+            audio_bytes = audio_bytes[ebml_pos:]
+
     chat_audio_dir = get_chat_audio_dir()
     ext = os.path.splitext(original_filename)[1] or ".wav"
     user_filename = f"user_{uuid.uuid4().hex[:12]}{ext}"
@@ -809,8 +815,25 @@ def send_chat_voice_message(
             from app.services.pronunciation_service import transcribe_speech
             user_spoken_text, _ = transcribe_speech(user_filepath)
         except Exception as e:
-            print(f"[Warning] Transcription failed: {e}")
-            user_spoken_text = ""
+            print(f"[Warning] Transcription failed: {e}. Trying FFmpeg conversion to WAV...")
+            # Fallback nếu container WebM bị lỗi: dùng ffmpeg convert sang WAV 16kHz mono chuẩn
+            try:
+                wav_filepath = user_filepath + ".wav"
+                import subprocess
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", user_filepath, "-ar", "16000", "-ac", "1", wav_filepath],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3
+                )
+                if os.path.exists(wav_filepath) and os.path.getsize(wav_filepath) > 0:
+                    from app.services.pronunciation_service import transcribe_speech
+                    user_spoken_text, _ = transcribe_speech(wav_filepath)
+                    try: os.remove(wav_filepath)
+                    except: pass
+            except Exception as ffmpeg_err:
+                print(f"[Warning] FFmpeg audio conversion fallback failed: {ffmpeg_err}")
+                user_spoken_text = ""
 
     if not user_spoken_text:
         user_spoken_text = "(Không nhận diện được giọng nói rõ ràng)"
