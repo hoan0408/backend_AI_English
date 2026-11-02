@@ -469,10 +469,10 @@ def extract_json_object(text: str) -> Optional[Dict[str, Any]]:
         except Exception:
             pass
 
-    # Regex extraction as ultimate safeguard
-    reply = re.search(r'"bot_reply"\s*:\s*"((?:[^"\\]|\\.)*)"', clean)
-    trans = re.search(r'"bot_translation_vi"\s*:\s*"((?:[^"\\]|\\.)*)"', clean)
-    sugg = re.search(r'"suggested_answer"\s*:\s*"((?:[^"\\]|\\.)*)"', clean)
+    # Regex extraction as ultimate safeguard (safe non-crashing pattern)
+    reply = re.search(r'"bot_reply"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', clean)
+    trans = re.search(r'"bot_translation_vi"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', clean)
+    sugg = re.search(r'"suggested_answer"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', clean)
     if reply:
         return {
             "bot_reply": reply.group(1),
@@ -565,7 +565,8 @@ def generate_chat_turn_intelligence(scenario: ScenarioItem, conversation_history
             
             import concurrent.futures
 
-            candidate_models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+            # Tối ưu tốc độ phản hồi: Ưu tiên model siêu tốc sub-second (gemini-3.1-flash-lite & gemini-3.5-flash-lite)
+            candidate_models = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3-flash-preview"]
             for model_name in candidate_models:
                 def _call_gemini_turn(m=model_name):
                     return client.models.generate_content(
@@ -577,7 +578,7 @@ def generate_chat_turn_intelligence(scenario: ScenarioItem, conversation_history
                 try:
                     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
                         future = executor.submit(_call_gemini_turn)
-                        response = future.result(timeout=6.0)
+                        response = future.result(timeout=2.8)
 
                     if response and response.text and response.text.strip():
                         data = extract_json_object(response.text)
@@ -636,7 +637,7 @@ def generate_bot_audio(text: str, voice: str = "en-US-JennyNeural") -> Optional[
 
         pool = get_tts_pool()
         future = pool.submit(asyncio.run, _save_edge_tts_file(cleaned, voice, filepath))
-        future.result(timeout=6.0)
+        future.result(timeout=2.5)
 
         if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
             return f"/static/audio/chat/{filename}"
@@ -773,12 +774,13 @@ def send_chat_voice_message(
     conversation_id: int,
     user_id: int,
     audio_bytes: bytes,
-    original_filename: str
+    original_filename: str,
+    transcribed_text: Optional[str] = None
 ) -> Optional[ChatVoiceTurnResponse]:
     """
     Xử lý hội thoại thoại (Voice-to-Voice):
     1. Lưu file âm thanh người dùng
-    2. Nhận diện giọng nói sang văn bản với Whisper ASR
+    2. Sử dụng văn bản đã nhận diện từ client (siêu tốc 0ms) hoặc Whisper ASR dự phòng
     3. Sinh câu trả lời của AI Bot qua Gemini kèm phân tích câu & gợi ý
     4. Sinh file âm thanh giọng nói của Bot qua Edge TTS
     5. Lưu và trả về cả 2 lượt nói (User & Bot) kèm âm thanh
@@ -800,22 +802,24 @@ def send_chat_voice_message(
         f.write(audio_bytes)
     user_audio_url = f"/static/audio/chat/{user_filename}"
 
-    # 2. Nhận diện giọng nói với Whisper ASR trực tiếp từ file âm thanh
-    try:
-        from app.services.pronunciation_service import transcribe_speech
-        transcribed_text, _ = transcribe_speech(user_filepath)
-    except Exception as e:
-        print(f"[Warning] Transcription failed: {e}")
-        transcribed_text = ""
+    # 2. Sử dụng văn bản trực tiếp từ client nếu có để bỏ qua thời gian chạy Whisper (~2-3s)
+    user_spoken_text = (transcribed_text or "").strip()
+    if not user_spoken_text:
+        try:
+            from app.services.pronunciation_service import transcribe_speech
+            user_spoken_text, _ = transcribe_speech(user_filepath)
+        except Exception as e:
+            print(f"[Warning] Transcription failed: {e}")
+            user_spoken_text = ""
 
-    if not transcribed_text:
-        transcribed_text = "(Không nhận diện được giọng nói rõ ràng)"
+    if not user_spoken_text:
+        user_spoken_text = "(Không nhận diện được giọng nói rõ ràng)"
 
     # 3. Lưu tin nhắn User
     user_msg = ChatMessage(
         conversation_id=conv.id,
         sender=ChatSenderEnum.user,
-        message_text=transcribed_text,
+        message_text=user_spoken_text,
         audio_url=user_audio_url
     )
     db.add(user_msg)
@@ -831,12 +835,12 @@ def send_chat_voice_message(
     matched_scenario, voice = get_scenario_for_conversation(conv.scenario_title)
 
     # 5. Cập nhật điểm lưu loát
-    new_fluency = calculate_fluency_score(transcribed_text, len(history))
+    new_fluency = calculate_fluency_score(user_spoken_text, len(history))
     conv.fluency_score = round((conv.fluency_score + new_fluency) / 2, 1)
     db.commit()
 
     # 6. Sinh trí tuệ phản hồi & phân tích câu người dùng qua Gemini
-    intel = generate_chat_turn_intelligence(matched_scenario, history, transcribed_text)
+    intel = generate_chat_turn_intelligence(matched_scenario, history, user_spoken_text)
     user_feedback = intel.get("user_feedback", {})
     bot_reply_text = intel.get("bot_reply", "That's good! What did you do today?")
     bot_translation_vi = intel.get("bot_translation_vi", "")

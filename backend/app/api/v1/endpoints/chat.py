@@ -1,5 +1,5 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.models.user import User
@@ -127,13 +127,14 @@ def send_message(
 async def send_voice_message(
     id: int,
     audio_file: UploadFile = File(..., description="File ghi âm giọng nói của bạn (.wav, .mp3, .m4a, .webm)"),
+    transcribed_text: Optional[str] = Form(None, description="Văn bản nhận diện giọng nói từ client (nếu có để xử lý siêu tốc)"),
     current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
     db: Session = Depends(get_db)
 ):
     """
     Hội thoại giọng nói trực tiếp 2 chiều với AI (Voice-to-Voice):
     1. Người dùng gửi file ghi âm tiếng Anh
-    2. Whisper ASR tự động chuyển giọng nói thành văn bản
+    2. Whisper ASR tự động chuyển giọng nói thành văn bản (hoặc dùng text nhận diện trực tiếp từ browser)
     3. Gemini Bot phân tích ngữ cảnh và trả lời tự nhiên
     4. Edge Neural TTS tự động chuyển câu trả lời thành giọng đọc bản xứ chuẩn
     5. Trả về văn bản và link file âm thanh của cả 2 bên
@@ -148,7 +149,8 @@ async def send_voice_message(
         conversation_id=id,
         user_id=user_id,
         audio_bytes=audio_bytes,
-        original_filename=audio_file.filename or "recording.wav"
+        original_filename=audio_file.filename or "recording.wav",
+        transcribed_text=transcribed_text
     )
     if not turn_result:
         raise HTTPException(status_code=404, detail="Phiên hội thoại không tồn tại hoặc không thuộc về bạn.")
