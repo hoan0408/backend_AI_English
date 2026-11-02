@@ -19,6 +19,7 @@ from app.schemas.chat import (
 )
 
 SCENARIO_VOICES: Dict[str, str] = {
+    "free_chat": "en-US-JennyNeural",             # Emma - Trợ lý & Bạn đồng hành
     # Work & Tech
     "job_interview": "en-US-AriaNeural",          # Nữ phỏng vấn viên chuyên nghiệp
     "tech_interview": "en-US-GuyNeural",          # Nam kỹ sư trưởng phỏng vấn
@@ -38,6 +39,16 @@ SCENARIO_VOICES: Dict[str, str] = {
 }
 
 SCENARIOS: Dict[str, ScenarioItem] = {
+    # 0. Default Free Conversation
+    "free_chat": ScenarioItem(
+        id="free_chat",
+        title="Trò chuyện tự do (Free Chat)",
+        description="Giao tiếp tự do cùng Emma, thoải mái hỏi đáp mọi thắc mắc và trò chuyện về bất kỳ chủ đề nào bạn muốn.",
+        bot_role="Emma - Friendly AI English Companion (Bạn đồng hành AI)",
+        user_role="Learner (Người học)",
+        starter_message="Hi there! I'm Emma, your English speaking partner. Feel free to ask me anything or chat about whatever is on your mind today! How are you doing?",
+        category="daily"
+    ),
     # 1. Daily & Social
     "daily_smalltalk": ScenarioItem(
         id="daily_smalltalk",
@@ -332,6 +343,10 @@ def to_chat_message_response(msg: ChatMessage, user_feedback: Optional[Dict[str,
     return res
 
 STARTER_META: Dict[str, Dict[str, str]] = {
+    "free_chat": {
+        "translation_vi": "Xin chào! Mình là Emma, bạn đồng hành luyện tiếng Anh của bạn. Bạn cứ thoải mái hỏi mình bất kỳ điều gì hoặc trò chuyện về bất cứ chuyện gì hôm nay nhé! Bạn đang cảm thấy thế nào?",
+        "suggested_answer": "Hi Emma! I'm doing great. Could you help me practice some daily English?"
+    },
     "daily_smalltalk": {
         "translation_vi": "Chào bạn! Tuần này của bạn thế nào rồi? Có kế hoạch gì thú vị cho cuối tuần chưa?",
         "suggested_answer": "My week has been going great! I'm planning to relax with friends this weekend."
@@ -413,9 +428,9 @@ def fallback_chat_turn_intelligence(scenario: ScenarioItem, conversation_history
         bot_translation_vi = "Lựa chọn tuyệt vời. Tôi sẽ mang đồ uống lên ngay. Bạn đã sẵn sàng gọi món chính chưa?"
         suggested_answer = "Yes, I would like to order the grilled salmon, please."
     else:
-        bot_reply = "That's good! What did you do today?"
-        bot_translation_vi = "Thật tốt khi nghe điều đó! Hôm nay bạn đã làm những gì?"
-        suggested_answer = "I worked on my English studies and took a walk in the evening."
+        bot_reply = "That's great! Feel free to ask me anything you'd like to know, or we can chat about your day."
+        bot_translation_vi = "Thật tuyệt! Bạn cứ thoải mái hỏi mình bất cứ điều gì nhé, hoặc chúng ta có thể trò chuyện về một ngày của bạn."
+        suggested_answer = "Could you tell me how to improve my English speaking fluency?"
 
     user_feedback_data = {"needs_improvement": needs_improvement}
     if needs_improvement:
@@ -474,34 +489,64 @@ def generate_chat_turn_intelligence(scenario: ScenarioItem, conversation_history
         try:
             from google.genai import types
             
-            system_instruction = (
-                f"You are an expert English conversation coach and roleplaying as {scenario.bot_role} in an English practice session '{scenario.title}'. "
-                f"The learner is playing {scenario.user_role}.\n"
-                "1. Roleplay response: Reply naturally in 1-2 spoken English sentences in 'bot_reply'. "
-                "If user says 'Ask me another question', ask a fresh interesting question.\n"
-                "2. 'bot_translation_vi': Accurate natural Vietnamese translation of bot_reply.\n"
-                "3. 'suggested_answer': A full, natural sample English answer the learner can say next.\n"
-                "4. RIGOROUS SPOKEN ENGLISH EVALUATION in 'user_feedback':\n"
-                "   Actively evaluate the user's latest message for grammatical correctness, natural phrasing, and completeness.\n"
-                "   - Mark 'needs_improvement': true if the user's message:\n"
-                "     * Is too brief, abrupt, or a single-word fragment (e.g. 'Yes', 'Yes?', 'Good', 'No') when a full polite sentence is expected.\n"
-                "     * Contains grammar errors, wrong prepositions, wrong verb tense, awkward structure, or word choice issues.\n"
-                "     * Is unnatural in conversational English.\n"
-                "     Provide:\n"
-                '     "original_phrase": "the exact words to improve",\n'
-                '     "recommended_phrase": "the natural, native-like sentence to say instead",\n'
-                '     "explanation": "1 concise sentence in Vietnamese explaining the issue and why the recommendation is better"\n'
-                "   - Mark 'needs_improvement': false ONLY if the user's sentence is fully formed, natural, and grammatically correct.\n\n"
-                "Return valid JSON:\n"
-                "{\n"
-                '  "bot_reply": "Your 1-2 sentence English reply",\n'
-                '  "bot_translation_vi": "Bản dịch tiếng Việt",\n'
-                '  "suggested_answer": "Câu trả lời mẫu tự nhiên",\n'
-                '  "user_feedback": {\n'
-                '    "needs_improvement": false\n'
-                '  }\n'
-                "}"
-            )
+            if not scenario or not getattr(scenario, "id", None) or scenario.id in ["free_chat", "default"]:
+                system_instruction = (
+                    "You are Emma, a friendly, intelligent, and helpful English conversation AI companion and coach. "
+                    "The learner is conversing freely with you ('hỏi gì trả lời nấy'). Answer whatever questions they ask directly, accurately, and naturally. "
+                    "If they chat casually or discuss life, work, hobbies, or English tips, converse warmly and engagingly. Do NOT force any specific roleplay scenario (such as hotel receptionist or doctor) unless the user explicitly asks for one.\n"
+                    "1. Direct & natural conversational response: Reply directly to what the user asks or says in 1-3 spoken English sentences in 'bot_reply'. Answer questions directly. If user says 'Ask me another question', ask a fresh interesting conversational question.\n"
+                    "2. 'bot_translation_vi': Accurate natural Vietnamese translation of bot_reply.\n"
+                    "3. 'suggested_answer': A full, natural sample English answer the learner can say next.\n"
+                    "4. RIGOROUS SPOKEN ENGLISH EVALUATION in 'user_feedback':\n"
+                    "   Actively evaluate the user's latest message for grammatical correctness, natural phrasing, and completeness.\n"
+                    "   - Mark 'needs_improvement': true if the user's message:\n"
+                    "     * Is too brief, abrupt, or a single-word fragment (e.g. 'Yes', 'Yes?', 'Good', 'No') when a full polite sentence is expected.\n"
+                    "     * Contains grammar errors, wrong prepositions, wrong verb tense, awkward structure, or word choice issues.\n"
+                    "     * Is unnatural in conversational English.\n"
+                    "     Provide:\n"
+                    '     "original_phrase": "the exact words to improve",\n'
+                    '     "recommended_phrase": "the natural, native-like sentence to say instead",\n'
+                    '     "explanation": "1 concise sentence in Vietnamese explaining the issue and why the recommendation is better"\n'
+                    "   - Mark 'needs_improvement': false ONLY if the user's sentence is fully formed, natural, and grammatically correct.\n\n"
+                    "Return valid JSON:\n"
+                    "{\n"
+                    '  "bot_reply": "Your 1-3 sentence direct English reply",\n'
+                    '  "bot_translation_vi": "Bản dịch tiếng Việt",\n'
+                    '  "suggested_answer": "Câu trả lời mẫu tự nhiên",\n'
+                    '  "user_feedback": {\n'
+                    '    "needs_improvement": false\n'
+                    '  }\n'
+                    "}"
+                )
+            else:
+                system_instruction = (
+                    f"You are an expert English conversation coach and roleplaying as {scenario.bot_role} in an English practice session '{scenario.title}'. "
+                    f"The learner is playing {scenario.user_role}.\n"
+                    "1. Roleplay response: Reply naturally in 1-2 spoken English sentences in 'bot_reply'. "
+                    "If user says 'Ask me another question', ask a fresh interesting question.\n"
+                    "2. 'bot_translation_vi': Accurate natural Vietnamese translation of bot_reply.\n"
+                    "3. 'suggested_answer': A full, natural sample English answer the learner can say next.\n"
+                    "4. RIGOROUS SPOKEN ENGLISH EVALUATION in 'user_feedback':\n"
+                    "   Actively evaluate the user's latest message for grammatical correctness, natural phrasing, and completeness.\n"
+                    "   - Mark 'needs_improvement': true if the user's message:\n"
+                    "     * Is too brief, abrupt, or a single-word fragment (e.g. 'Yes', 'Yes?', 'Good', 'No') when a full polite sentence is expected.\n"
+                    "     * Contains grammar errors, wrong prepositions, wrong verb tense, awkward structure, or word choice issues.\n"
+                    "     * Is unnatural in conversational English.\n"
+                    "     Provide:\n"
+                    '     "original_phrase": "the exact words to improve",\n'
+                    '     "recommended_phrase": "the natural, native-like sentence to say instead",\n'
+                    '     "explanation": "1 concise sentence in Vietnamese explaining the issue and why the recommendation is better"\n'
+                    "   - Mark 'needs_improvement': false ONLY if the user's sentence is fully formed, natural, and grammatically correct.\n\n"
+                    "Return valid JSON:\n"
+                    "{\n"
+                    '  "bot_reply": "Your 1-2 sentence English reply",\n'
+                    '  "bot_translation_vi": "Bản dịch tiếng Việt",\n'
+                    '  "suggested_answer": "Câu trả lời mẫu tự nhiên",\n'
+                    '  "user_feedback": {\n'
+                    '    "needs_improvement": false\n'
+                    '  }\n'
+                    "}"
+                )
             
             dialogue_lines = []
             for msg in conversation_history[-6:]:
@@ -618,13 +663,13 @@ def start_conversation(
         scenario = SCENARIOS[scenario_id]
         voice = SCENARIO_VOICES.get(scenario_id, "en-US-JennyNeural")
     # 3. scenario_id truyền vào trực tiếp là tên chủ đề mới
-    elif scenario_id and scenario_id not in ["custom", "", "none"]:
+    elif scenario_id and scenario_id not in ["custom", "", "none", "free_chat", "default"]:
         scenario = generate_custom_scenario(scenario_id)
         voice = "en-US-JennyNeural"
-    # 4. Fallback mặc định
+    # 4. Fallback mặc định: Trò chuyện tự do
     else:
-        scenario = SCENARIOS["daily_smalltalk"]
-        voice = SCENARIO_VOICES["daily_smalltalk"]
+        scenario = SCENARIOS["free_chat"]
+        voice = SCENARIO_VOICES["free_chat"]
 
     scenario_title = scenario.title
     starter = scenario.starter_message
