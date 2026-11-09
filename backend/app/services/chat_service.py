@@ -235,19 +235,19 @@ def generate_custom_scenario(topic: str) -> ScenarioItem:
 
                 if res and res.text:
                     data = extract_json_object(res.text)
-
-                    created_item = ScenarioItem(
-                        id=f"custom_{uuid.uuid4().hex[:8]}",
-                        title=data.get("title", f"Custom: {cleaned_topic[:60]}"),
-                        description=data.get("description", f"Thực hành giao tiếp tiếng Anh theo chủ đề: {cleaned_topic}"),
-                        bot_role=data.get("bot_role", "Native English Speaker"),
-                        user_role=data.get("user_role", "English Learner"),
-                        starter_message=data.get("starter_message", f"Hello! Let's talk about {cleaned_topic}."),
-                        category="custom"
-                    )
-                    SCENARIOS[created_item.id] = created_item
-                    SCENARIO_VOICES[created_item.id] = "en-US-JennyNeural"
-                    return created_item
+                    if data and isinstance(data, dict):
+                        created_item = ScenarioItem(
+                            id=f"custom_{uuid.uuid4().hex[:8]}",
+                            title=data.get("title", f"Custom: {cleaned_topic[:60]}"),
+                            description=data.get("description", f"Thực hành giao tiếp tiếng Anh theo chủ đề: {cleaned_topic}"),
+                            bot_role=data.get("bot_role", "Native English Speaker"),
+                            user_role=data.get("user_role", "English Learner"),
+                            starter_message=data.get("starter_message", f"Hello! Let's talk about {cleaned_topic}."),
+                            category="custom"
+                        )
+                        SCENARIOS[created_item.id] = created_item
+                        SCENARIO_VOICES[created_item.id] = "en-US-JennyNeural"
+                        return created_item
             except Exception as m_err:
                 err_msg = f"{type(m_err).__name__}: {m_err}" if str(m_err) else type(m_err).__name__
                 print(f"[Warning] Custom scenario model {model_name} failed: {err_msg}")
@@ -625,8 +625,8 @@ def get_tts_pool():
         _tts_pool = concurrent.futures.ThreadPoolExecutor(max_workers=3)
     return _tts_pool
 
-def generate_bot_audio(text: str, voice: str = "en-US-JennyNeural") -> Optional[str]:
-    """Sinh file âm thanh mp3 giọng người bản xứ bằng Edge Neural TTS và trả về URL tĩnh"""
+def generate_bot_audio(text: str, voice: str = "en-US-JennyNeural", wait: bool = False) -> Optional[str]:
+    """Sinh file âm thanh mp3 giọng người bản xứ bằng Edge Neural TTS (chạy ngầm không block API)"""
     cleaned = clean_tts_text(text)
     if not cleaned:
         return None
@@ -637,11 +637,13 @@ def generate_bot_audio(text: str, voice: str = "en-US-JennyNeural") -> Optional[
 
         pool = get_tts_pool()
         future = pool.submit(asyncio.run, _save_edge_tts_file(cleaned, voice, filepath))
-        future.result(timeout=2.5)
-
-        if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
-            return f"/static/audio/chat/{filename}"
-        return None
+        if wait:
+            future.result(timeout=2.0)
+            if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
+                return f"/static/audio/chat/{filename}"
+            return None
+        # Trả về URL ngay lập tức cho client, file được ghi ngầm trong background thread
+        return f"/static/audio/chat/{filename}"
     except Exception as e:
         print(f"[Warning] Failed to generate bot audio: {e}")
         return None

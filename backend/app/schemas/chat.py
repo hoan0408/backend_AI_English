@@ -64,3 +64,23 @@ class ChatVoiceTurnResponse(BaseModel):
     bot_message: ChatMessageResponse
     fluency_score: float
 
+class LiveKitTokenRequest(BaseModel):
+    conversation_id: Optional[int] = None
+    scenario_id: Optional[str] = "custom"
+    custom_topic: Optional[str] = None
+
+class LiveKitTokenResponse(BaseModel):
+    server_url: str
+    room_name: str
+    token: str
+    participant_identity: str
+    conversation_id: int
+
+class BatchMessageItem(BaseModel):
+    sender: str
+    text: str
+
+class BatchMessagesRequest(BaseModel):
+    messages: List[BatchMessageItem]
+
+

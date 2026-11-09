@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     WHISPER_COLAB_URL: str = ""  # URL máy chủ Colab GPU (ví dụ: https://...trycloudflare.com)
 
+    # LiveKit Cloud
+    LIVEKIT_URL: str = "wss://englishproject-9ptserzp.livekit.cloud"
+    LIVEKIT_API_KEY: str = "APIB3kJyCDRpjuh"
+    LIVEKIT_API_SECRET: str = "WBK6ArvAH4JeDCrlwnensFbNC5PecKf3BhrXG3qeuWIH"
+
 
     @property
     def SQLALCHEMY_DATABASE_URI(self) -> str:

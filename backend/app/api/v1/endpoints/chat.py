@@ -1,7 +1,13 @@
+import time
+import uuid
+import json
+import logging
+import asyncio
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.config import settings
 from app.models.user import User
 from app.models.chat import Conversation, ChatMessage
 from app.schemas.chat import (
@@ -12,9 +18,15 @@ from app.schemas.chat import (
     ConversationDetailResponse,
     ChatMessageSendRequest,
     ChatMessageResponse,
-    ChatVoiceTurnResponse
+    ChatVoiceTurnResponse,
+    LiveKitTokenRequest,
+    LiveKitTokenResponse,
+    BatchMessagesRequest
 )
 from app.services import auth_service, chat_service
+from livekit.api import AccessToken, VideoGrants, LiveKitAPI, CreateAgentDispatchRequest
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -156,4 +168,115 @@ async def send_voice_message(
         raise HTTPException(status_code=404, detail="Phiên hội thoại không tồn tại hoặc không thuộc về bạn.")
 
     return turn_result
+
+
+@router.post("/livekit/token", response_model=LiveKitTokenResponse, summary="Tạo WebRTC token và dispatch Emma AI agent vào LiveKit room")
+async def get_livekit_token(
+    req: LiveKitTokenRequest,
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
+    db: Session = Depends(get_db)
+):
+    """
+    Cung cấp token WebRTC LiveKit kết nối trực tiếp đến Gemini Multimodal Live:
+    - Độ trễ siêu tốc dưới 300ms
+    - Nói chen ngang ngắt lời tự nhiên (Full Duplex)
+    - Nhận diện giọng nói và phát âm thời gian thực
+    """
+    user_id = current_user.id if current_user else 1
+    
+    # Kiểm tra hoặc tạo mới phiên hội thoại
+    conv = None
+    if req.conversation_id:
+        conv = db.query(Conversation).filter(
+            Conversation.id == req.conversation_id,
+            Conversation.user_id == user_id
+        ).first()
+
+    if not conv:
+        conv = chat_service.start_conversation(
+            db=db,
+            user_id=user_id,
+            scenario_id=req.scenario_id or "custom",
+            custom_topic=req.custom_topic
+        )
+
+    room_name = f"call_{conv.id}_{int(time.time())}"
+    participant_identity = f"learner_{user_id}_{uuid.uuid4().hex[:6]}"
+    
+    token = (
+        AccessToken(settings.LIVEKIT_API_KEY, settings.LIVEKIT_API_SECRET)
+        .with_identity(participant_identity)
+        .with_name(getattr(current_user, "full_name", f"User {user_id}") or f"User {user_id}")
+        .with_grants(VideoGrants(room_join=True, room=room_name, can_publish=True, can_subscribe=True))
+        .to_jwt()
+    )
+
+    # Dispatch agent Emma vào phòng ngầm song song (không chặn trả về token cho client)
+    metadata = json.dumps({
+        "conversation_id": conv.id,
+        "topic": req.custom_topic or conv.scenario_title,
+        "scenario": conv.scenario_title
+    })
+
+    async def _dispatch_agent():
+        try:
+            async with LiveKitAPI(settings.LIVEKIT_URL, settings.LIVEKIT_API_KEY, settings.LIVEKIT_API_SECRET) as api:
+                await api.agent_dispatch.create_dispatch(
+                    CreateAgentDispatchRequest(
+                        agent_name="emma-tutor",
+                        room=room_name,
+                        metadata=metadata
+                    )
+                )
+        except Exception as e:
+            logger.warning(f"LiveKit agent dispatch notification: {e}")
+
+    asyncio.create_task(_dispatch_agent())
+
+    return LiveKitTokenResponse(
+        server_url=settings.LIVEKIT_URL,
+        room_name=room_name,
+        token=token,
+        participant_identity=participant_identity,
+        conversation_id=conv.id
+    )
+
+
+@router.post("/conversations/{id}/batch_messages", response_model=List[ChatMessageResponse], summary="Lưu hàng loạt tin nhắn sau cuộc gọi LiveKit vào lịch sử")
+def save_batch_messages(
+    id: int,
+    req: BatchMessagesRequest,
+    current_user: Optional[User] = Depends(auth_service.get_current_user_optional),
+    db: Session = Depends(get_db)
+):
+    """
+    Sau khi kết thúc cuộc gọi giọng nói thời gian thực (nhấn nút X),
+    toàn bộ các câu hội thoại diễn ra sẽ được lưu lại vào lịch sử dạng text
+    để người dùng xem lại trực tiếp trên giao diện chat.
+    """
+    user_id = current_user.id if current_user else 1
+    conv = db.query(Conversation).filter(
+        Conversation.id == id,
+        Conversation.user_id == user_id
+    ).first()
+    if not conv:
+        raise HTTPException(status_code=404, detail="Phiên hội thoại không tồn tại.")
+
+    saved_messages = []
+    for item in req.messages:
+        if not item.text or not item.text.strip():
+            continue
+        msg = ChatMessage(
+            conversation_id=conv.id,
+            sender="bot" if item.sender == "bot" else "user",
+            message_text=item.text.strip()
+        )
+        db.add(msg)
+        saved_messages.append(msg)
+    
+    db.commit()
+    for msg in saved_messages:
+        db.refresh(msg)
+
+    return [chat_service.to_chat_message_response(m) for m in saved_messages]
 
