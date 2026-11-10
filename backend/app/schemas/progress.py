@@ -23,10 +23,22 @@ class RecentActivity(BaseModel):
     score: Optional[float] = None
     created_at: Optional[datetime] = None
 
+class WeeklyDayActivity(BaseModel):
+    day: str  # "T2", "T3", "T4", "T5", "T6", "T7", "CN"
+    day_name: str  # "Thứ 2", "Thứ 3", etc.
+    date: str  # "YYYY-MM-DD"
+    studied: bool
+    is_today: bool
+    is_future: bool
+
 class UserProgressDashboardResponse(BaseModel):
     user_id: int
     full_name: str
     target_level: str
+    streak: int = 0
+    longest_streak: int = 0
+    today_studied: bool = False
+    weekly_activity: List[WeeklyDayActivity] = []
     speaking: SpeakingStats
     writing: WritingStats
     chat: ChatStats

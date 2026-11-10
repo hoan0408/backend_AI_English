@@ -1,5 +1,5 @@
-from datetime import datetime
-from typing import List
+from datetime import datetime, date, timedelta
+from typing import List, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -7,15 +7,115 @@ from app.models.user import User
 from app.models.practice import PracticeSession
 from app.models.writing import WritingResult
 from app.models.chat import Conversation, ChatMessage
+from app.models.quiz import UserQuizAttempt
+from app.models.flashcard import UserFlashcardProgress
 from app.schemas.progress import (
     UserProgressDashboardResponse,
     SpeakingStats,
     WritingStats,
     ChatStats,
-    RecentActivity
+    RecentActivity,
+    WeeklyDayActivity
 )
 
+def calculate_user_streak(db: Session, user_id: int) -> Tuple[int, int, bool, List[WeeklyDayActivity]]:
+    """
+    Tính chuỗi ngày học tập liên tục (Day Streak) của học viên:
+    - Gom tất cả các ngày có phát sinh hoạt động (nói, viết, chat bot, làm quiz, học flashcard)
+    - Tính số ngày học liên tục tính đến hôm nay / hôm qua
+    - Tính chuỗi kỷ lục dài nhất (longest streak)
+    - Xây dựng bản đồ học tập 7 ngày trong tuần hiện tại (T2 -> CN)
+    """
+    dates = set()
+
+    # 1. Phiên luyện nói phát âm
+    for row in db.query(PracticeSession.created_at).filter(PracticeSession.user_id == user_id).all():
+        if row[0]:
+            dates.add(row[0].date())
+
+    # 2. Phiên chấm bài viết
+    for row in db.query(WritingResult.created_at).filter(WritingResult.user_id == user_id).all():
+        if row[0]:
+            dates.add(row[0].date())
+
+    # 3. Lượt đàm thoại với AI Emma
+    for row in db.query(Conversation.created_at).filter(Conversation.user_id == user_id).all():
+        if row[0]:
+            dates.add(row[0].date())
+
+    # 4. Lượt làm bài trắc nghiệm Quiz
+    for row in db.query(UserQuizAttempt.completed_at).filter(UserQuizAttempt.user_id == user_id).all():
+        if row[0]:
+            dates.add(row[0].date())
+
+    # 5. Lượt ôn tập Flashcards
+    for row in db.query(UserFlashcardProgress.last_reviewed_at).filter(UserFlashcardProgress.user_id == user_id).all():
+        if row[0]:
+            dates.add(row[0].date())
+
+    today = date.today()
+    today_studied = today in dates
+    yesterday = today - timedelta(days=1)
+
+    # Tính chuỗi liên tục hiện tại
+    current_streak = 0
+    if today_studied:
+        check_date = today
+        while check_date in dates:
+            current_streak += 1
+            check_date -= timedelta(days=1)
+    elif yesterday in dates:
+        check_date = yesterday
+        while check_date in dates:
+            current_streak += 1
+            check_date -= timedelta(days=1)
+    else:
+        current_streak = 0
+
+    # Tính kỷ lục chuỗi dài nhất
+    sorted_dates = sorted(list(dates))
+    longest_streak = 0
+    cur = 0
+    prev = None
+    for d in sorted_dates:
+        if prev and (d - prev).days == 1:
+            cur += 1
+        else:
+            cur = 1
+        longest_streak = max(longest_streak, cur)
+        prev = d
+
+    longest_streak = max(longest_streak, current_streak)
+
+    # Bản đồ 7 ngày trong tuần hiện tại (Thứ 2 đến Chủ nhật)
+    day_labels = [
+        ("T2", "Thứ Hai"),
+        ("T3", "Thứ Ba"),
+        ("T4", "Thứ Tư"),
+        ("T5", "Thứ Năm"),
+        ("T6", "Thứ Sáu"),
+        ("T7", "Thứ Bảy"),
+        ("CN", "Chủ Nhật")
+    ]
+    monday = today - timedelta(days=today.weekday())
+    weekly_activity: List[WeeklyDayActivity] = []
+    for i in range(7):
+        target_day = monday + timedelta(days=i)
+        weekly_activity.append(WeeklyDayActivity(
+            day=day_labels[i][0],
+            day_name=day_labels[i][1],
+            date=target_day.isoformat(),
+            studied=target_day in dates,
+            is_today=target_day == today,
+            is_future=target_day > today
+        ))
+
+    return current_streak, longest_streak, today_studied, weekly_activity
+
 def get_user_dashboard(db: Session, user: User) -> UserProgressDashboardResponse:
+    # 0. Tính Day Streak & Hoạt động tuần
+    current_streak, longest_streak, today_studied, weekly_activity = calculate_user_streak(db, user.id)
+
     # 1. Thống kê Luyện nói (Speaking)
     sessions = db.query(PracticeSession).filter(PracticeSession.user_id == user.id).all()
     total_sessions = len(sessions)
@@ -100,6 +200,10 @@ def get_user_dashboard(db: Session, user: User) -> UserProgressDashboardResponse
         user_id=user.id,
         full_name=user.full_name,
         target_level=user.target_level.value if hasattr(user.target_level, "value") else str(user.target_level),
+        streak=current_streak,
+        longest_streak=longest_streak,
+        today_studied=today_studied,
+        weekly_activity=weekly_activity,
         speaking=speaking_stats,
         writing=writing_stats,
         chat=chat_stats,

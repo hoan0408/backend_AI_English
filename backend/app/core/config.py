@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
     
     # LLM & GPU Worker
+    GROQ_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     GEMINI_API_KEY: str = ""
     WHISPER_COLAB_URL: str = ""  # URL máy chủ Colab GPU (ví dụ: https://...trycloudflare.com)
