@@ -13,6 +13,10 @@ from app.schemas.writing import WritingErrorDetail, WritingResultResponse, Writi
 
 def resolve_writing_task(db, lesson_id, supplied_prompt=None):
     if lesson_id is None:
+        if supplied_prompt:
+            desc = supplied_prompt.lower()
+            task_type = 'cover_letter' if ('cover letter' in desc or 'email' in desc) else 'ielts_task2' if 'ielts' in desc else 'essay'
+            return supplied_prompt, task_type
         return supplied_prompt, 'free'
     lesson = db.get(Lesson, lesson_id)
     if not lesson or lesson.type != 'WRITING':

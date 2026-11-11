@@ -33,11 +33,13 @@ def get_flashcards(
     if noted_only:
         query = query.filter(Flashcard.id.in_(noted_ids))
     if due_only:
+        today_vn = (datetime.utcnow() + timedelta(hours=7)).date()
+        end_of_today_utc = datetime(today_vn.year, today_vn.month, today_vn.day, 23, 59, 59) - timedelta(hours=7)
         query = query.filter(
-            or_(
-                UserFlashcardProgress.id.is_(None),
-                UserFlashcardProgress.next_review_at.is_(None),
-                UserFlashcardProgress.next_review_at <= now
+            and_(
+                UserFlashcardProgress.id.isnot(None),
+                UserFlashcardProgress.next_review_at.isnot(None),
+                UserFlashcardProgress.next_review_at <= end_of_today_utc
             )
         )
     results = query.order_by(Flashcard.id.asc()).all()
