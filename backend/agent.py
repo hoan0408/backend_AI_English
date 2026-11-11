@@ -23,6 +23,7 @@ from livekit.agents import (
     inference,
     io,
 )
+from livekit.agents.voice import room_io
 from livekit.agents.voice.agent_session import (
     UserInputTranscribedEvent,
     ConversationItemAddedEvent,
@@ -30,12 +31,14 @@ from livekit.agents.voice.agent_session import (
 
 logger = logging.getLogger("livekit-agent")
 logging.basicConfig(level=logging.INFO)
+# Tắt bớt cảnh báo loop_monitor quá nhạy trên Windows để log sạch sẽ
+logging.getLogger("livekit.agents.telemetry").setLevel(logging.ERROR)
 
 server = AgentServer(
     ws_url=os.getenv("LIVEKIT_URL"),
     api_key=os.getenv("LIVEKIT_API_KEY"),
     api_secret=os.getenv("LIVEKIT_API_SECRET"),
-    num_idle_processes=1,  # Luôn giữ 1 tiến trình warm-up sẵn để khởi động cuộc gọi ngay lập tức, không độ trễ
+    num_idle_processes=2,  # Giữ 2 tiến trình warm-up sẵn để luân phiên nhận cuộc gọi ngay lập tức, không độ trễ
 )
 
 DEFAULT_INSTRUCTIONS = """You are Emma, a friendly, encouraging, and natural English speaking tutor.
@@ -74,7 +77,11 @@ class StreamingTranscriptForwarder(io.TextOutput):
                 "text": self.current_sentence,
                 "is_final": False
             })
-            asyncio.create_task(self.room.local_participant.publish_data(payload.encode("utf-8")))
+            if hasattr(self.room, "local_participant") and self.room.local_participant:
+                try:
+                    asyncio.create_task(self.room.local_participant.publish_data(payload.encode("utf-8")))
+                except Exception:
+                    pass
 
     def flush(self) -> None:
         if self.next_in_chain:
@@ -147,7 +154,11 @@ async def entrypoint(ctx: JobContext):
                 "text": event.transcript,
                 "is_final": False
             })
-            asyncio.create_task(ctx.room.local_participant.publish_data(data.encode("utf-8")))
+            if hasattr(ctx.room, "local_participant") and ctx.room.local_participant:
+                try:
+                    asyncio.create_task(ctx.room.local_participant.publish_data(data.encode("utf-8")))
+                except Exception:
+                    pass
 
     # 2. Phát câu hoàn chỉnh duy nhất khi hội thoại hoàn tất một lượt thoại (Item added)
     @session.on("conversation_item_added")
@@ -163,14 +174,20 @@ async def entrypoint(ctx: JobContext):
                 "text": text.strip(),
                 "is_final": True
             })
-            asyncio.create_task(ctx.room.local_participant.publish_data(data.encode("utf-8")))
+            if hasattr(ctx.room, "local_participant") and ctx.room.local_participant:
+                try:
+                    asyncio.create_task(ctx.room.local_participant.publish_data(data.encode("utf-8")))
+                except Exception:
+                    pass
         if sender == "bot":
             forwarder.reset()
 
     # Start session and connect to room
+    # close_on_disconnect=False: Ngăn chặn Agent tự ngắt khi mic hoặc mạng của client dao động tạm thời
     await session.start(
         agent=Agent(instructions=instructions),
         room=ctx.room,
+        room_input_options=room_io.RoomInputOptions(close_on_disconnect=False),
     )
 
     @session.on("agent_state_changed")
@@ -182,13 +199,22 @@ async def entrypoint(ctx: JobContext):
                 "type": "turn_start",
                 "sender": "bot"
             })
-            asyncio.create_task(ctx.room.local_participant.publish_data(payload.encode("utf-8")))
+            if hasattr(ctx.room, "local_participant") and ctx.room.local_participant:
+                try:
+                    asyncio.create_task(ctx.room.local_participant.publish_data(payload.encode("utf-8")))
+                except Exception:
+                    pass
 
-    # Chế độ Voice tức thì (Instant Listening - Chuẩn ChatGPT Voice Mode):
-    # Không ép AI tạo câu chào cưỡng chế lúc đầu (vốn tốn 3s chờ qua mạng).
-    # AI ở trạng thái sẵn sàng lắng nghe ngay lập tức (0ms delay). Khi người dùng cất tiếng nói,
-    # Gemini Multimodal Live sẽ phản hồi siêu tốc sau ~300ms.
-    logger.info("Emma agent is ready and listening for user speech.")
+    logger.info("Emma agent is ready and active in room.")
+
+    # Tự động gửi câu chào mở đầu để kích hoạt luồng âm thanh Gemini Multimodal Live tức thì,
+    # vừa giải quyết triệt để lỗi inactivity timeout (1008), vừa xác nhận kết nối đàm thoại 2 chiều với học viên
+    try:
+        session.generate_reply(
+            instructions="Greet the learner warmly in 1 short, cheerful sentence to start today's English conversation (e.g. 'Hi there! I'm Emma, ready whenever you are. What would you like to chat about today?')."
+        )
+    except Exception as e:
+        logger.warning(f"Could not generate initial greeting: {e}")
 
 if __name__ == "__main__":
     from livekit.agents import cli
