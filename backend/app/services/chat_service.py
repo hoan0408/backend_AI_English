@@ -1,15 +1,10 @@
 import os
-
 import uuid
-
 import asyncio
-
 import random
-
 import json
-
 import re
-
+from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple
 
 from sqlalchemy.orm import Session
@@ -90,7 +85,7 @@ SCENARIOS: Dict[str, ScenarioItem] = {
 
         user_role="Learner (Người học)",
 
-        starter_message="Hi there! I'm Emma, your English speaking partner. Feel free to ask me anything or chat about whatever is on your mind today! How are you doing?",
+        starter_message="Hi! I'm Emma. How are you doing today?",
 
         category="daily"
 
@@ -672,9 +667,9 @@ STARTER_META: Dict[str, Dict[str, str]] = {
 
     "free_chat": {
 
-        "translation_vi": "Xin chào! Mình là Emma, bạn đồng hành luyện tiếng Anh của bạn. Bạn cứ thoải mái hỏi mình bất kỳ điều gì hoặc trò chuyện về bất cứ chuyện gì hôm nay nhé! Bạn đang cảm thấy thế nào?",
+        "translation_vi": "Xin chào! Mình là Emma. Hôm nay bạn thế nào?",
 
-        "suggested_answer": "Hi Emma! I'm doing great. Could you help me practice some daily English?"
+        "suggested_answer": "Hi Emma! I'm doing well, thanks. How about you?"
 
     },
 
@@ -1227,12 +1222,15 @@ def send_chat_message(
     new_fluency = calculate_fluency_score(message_text, len(history))
     conv.fluency_score = round((conv.fluency_score + new_fluency) / 2, 1)
 
+    now = datetime.utcnow()
+
     # 3. Chuẩn bị tin nhắn người dùng
     user_msg = ChatMessage(
         conversation_id=conv.id,
         sender=ChatSenderEnum.user,
         message_text=message_text,
-        audio_url=audio_url
+        audio_url=audio_url,
+        created_at=now
     )
     db.add(user_msg)
 
@@ -1256,13 +1254,13 @@ def send_chat_message(
         feedback_json=json.dumps({
             "translation_vi": bot_translation_vi,
             "suggested_answer": suggested_answer
-        }, ensure_ascii=False)
+        }, ensure_ascii=False),
+        created_at=now
     )
     db.add(bot_msg)
 
     # 6. DUY NHẤT 1 LẦN COMMIT TOÀN BỘ (Tiết kiệm 1.5s - 2.0s độ trễ mạng đến MySQL Cloud)
     db.commit()
-    db.refresh(bot_msg)
 
     return to_chat_message_response(bot_msg, user_feedback=user_feedback)
 
@@ -1392,101 +1390,61 @@ def send_chat_voice_message(
 
         user_spoken_text = "(Không nhận diện được giọng nói rõ ràng)"
 
+    now = datetime.utcnow()
+
     # 3. Lưu tin nhắn User
-
     user_msg = ChatMessage(
-
         conversation_id=conv.id,
-
         sender=ChatSenderEnum.user,
-
         message_text=user_spoken_text,
-
-        audio_url=user_audio_url
-
+        audio_url=user_audio_url,
+        created_at=now
     )
-
     db.add(user_msg)
 
-    db.commit()
-
-    db.refresh(user_msg)
-
-    # 4. Tìm kịch bản và giọng Bot
-
+    # 4. Lấy lịch sử 6 tin gần nhất để tối ưu tốc độ
     history = db.query(ChatMessage).filter(
-
         ChatMessage.conversation_id == conv.id
-
-    ).order_by(ChatMessage.created_at.asc()).all()
+    ).order_by(ChatMessage.created_at.desc()).limit(6).all()[::-1]
 
     # Tìm kịch bản tương ứng hoặc tạo kịch bản động từ scenario_title
-
     matched_scenario, voice = get_scenario_for_conversation(conv.scenario_title)
 
     # 5. Cập nhật điểm lưu loát
-
     new_fluency = calculate_fluency_score(user_spoken_text, len(history))
-
     conv.fluency_score = round((conv.fluency_score + new_fluency) / 2, 1)
 
-    db.commit()
-
-    # 6. Sinh trí tuệ phản hồi & phân tích câu người dùng qua Gemini
-
+    # 6. Sinh trí tuệ phản hồi & phân tích câu người dùng qua Groq siêu tốc
     intel = generate_chat_turn_intelligence(matched_scenario, history, user_spoken_text)
-
     user_feedback = intel.get("user_feedback", {})
-
     bot_reply_text = intel.get("bot_reply", "That's good! What did you do today?")
-
     bot_translation_vi = intel.get("bot_translation_vi", "")
-
     suggested_answer = intel.get("suggested_answer", "")
-
     user_msg.feedback_json = json.dumps(user_feedback, ensure_ascii=False)
 
-    db.commit()
-
-    # 7. Sinh âm thanh giọng nói của Bot qua Edge TTS
-
-    bot_audio_url = generate_bot_audio(bot_reply_text, voice=voice)
+    # 7. Sinh âm thanh giọng nói Bot ngầm không block request (0ms)
+    bot_audio_url = generate_bot_audio(bot_reply_text, voice=voice, wait=False)
 
     bot_msg = ChatMessage(
-
         conversation_id=conv.id,
-
         sender=ChatSenderEnum.bot,
-
         message_text=bot_reply_text,
-
         audio_url=bot_audio_url,
-
         feedback_json=json.dumps({
-
             "translation_vi": bot_translation_vi,
-
             "suggested_answer": suggested_answer
-
-        }, ensure_ascii=False)
-
+        }, ensure_ascii=False),
+        created_at=now
     )
-
     db.add(bot_msg)
 
+    # DUY NHẤT 1 LẦN COMMIT TOÀN BỘ (Tiết kiệm ~1.5s độ trễ mạng MySQL Cloud)
     db.commit()
 
-    db.refresh(bot_msg)
-
     return ChatVoiceTurnResponse(
-
         conversation_id=conv.id,
-
         user_message=to_chat_message_response(user_msg),
-
         bot_message=to_chat_message_response(bot_msg, user_feedback=user_feedback),
-
         fluency_score=conv.fluency_score
-
     )
 

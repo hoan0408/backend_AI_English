@@ -2,7 +2,7 @@ import os
 import shutil
 import tempfile
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.paths import RECORDINGS_DIR
@@ -118,12 +118,21 @@ def get_practice_session(
 
 @router.get("/history", response_model=List[PracticeSessionResponse], summary="Lịch sử các phiên luyện nói của học viên")
 def get_practice_history(
+    target_text: Optional[str] = Query(None, description="Lọc theo câu luyện tập cụ thể"),
+    lesson_id: Optional[int] = Query(None, description="Lọc theo bài học"),
+    limit: int = Query(20, ge=1, le=100),
     current_user: User = Depends(auth_service.get_current_user),
     db: Session = Depends(get_db)
 ):
-    sessions = db.query(PracticeSession).filter(
+    query = db.query(PracticeSession).filter(
         PracticeSession.user_id == current_user.id
-    ).order_by(PracticeSession.created_at.desc()).limit(20).all()
+    )
+    if target_text and target_text.strip():
+        query = query.filter(PracticeSession.target_text == target_text.strip())
+    if lesson_id:
+        query = query.filter(PracticeSession.lesson_id == lesson_id)
+        
+    sessions = query.order_by(PracticeSession.created_at.desc()).limit(limit).all()
     
     output = []
     for s in sessions:

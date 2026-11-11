@@ -455,26 +455,45 @@ def analyze_and_save_pronunciation(
             pass
     t2 = time.time()
 
-    # Sinh session_id tạm duy nhất để trả về tức thì cho frontend
-    temp_session_id = int(time.time() * 1000) % 2147483647
-
-    # 5. Lưu Database MySQL trong Background Thread để KHÔNG chặn HTTP response của người dùng
-    executor.submit(
-        save_practice_session_async,
-        user_id=user_id,
-        lesson_id=lesson_id,
-        target_text=clean_target_text,
-        audio_user_url=audio_user_url,
-        overall_score=overall_score,
-        average_pitch=average_pitch,
-        word_results=word_results
-    )
+    # 5. Lưu phiên luyện tập trực tiếp vào Database MySQL để lấy real ID và đảm bảo tính toàn vẹn cho Streak & Lịch sử
+    real_session_id = 0
+    if user_id:
+        try:
+            session_record = PracticeSession(
+                user_id=user_id,
+                lesson_id=lesson_id,
+                target_text=clean_target_text,
+                audio_user_url=audio_user_url,
+                overall_score=overall_score,
+                average_pitch=average_pitch
+            )
+            session_record.pronunciation_results = [
+                PronunciationResult(
+                    word=res.word,
+                    target_ipa=res.target_ipa,
+                    user_ipa=res.user_ipa,
+                    status=res.status,
+                    error_type=res.error_type,
+                    audio_native_url=res.audio_native_url,
+                    start_time=res.start_time,
+                    end_time=res.end_time
+                )
+                for res in word_results
+            ]
+            db.add(session_record)
+            db.commit()
+            db.refresh(session_record)
+            real_session_id = session_record.id
+        except Exception as e:
+            print(f"[Error] Failed to save practice session directly: {e}")
+            db.rollback()
+            real_session_id = 0
 
     t4 = time.time()
-    print(f"[Analyze Timing] Audio: {t1-t0:.2f}s | Parallel AI: {t2-t1:.2f}s | Total: {t4-t0:.2f}s (DB saved in bg)")
+    print(f"[Analyze Timing] Audio: {t1-t0:.2f}s | Parallel AI: {t2-t1:.2f}s | DB Save: {t4-t2:.2f}s | Total: {t4-t0:.2f}s (ID: {real_session_id})")
 
     return PronunciationAnalysisResponse(
-        session_id=temp_session_id,
+        session_id=real_session_id,
         user_id=user_id,
         lesson_id=lesson_id,
         target_text=clean_target_text,

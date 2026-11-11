@@ -14,20 +14,29 @@ from app.schemas.flashcard import (
     FlashcardNoteRequest,
     FlashcardNoteResponse,
     FlashcardReviewRequest,
-    UserFlashcardProgressResponse
+    UserFlashcardProgressResponse,
+    FlashcardRemindersResponse
 )
 from app.services import auth_service, flashcard_service
 
 router = APIRouter()
 
-@router.get("/cards", response_model=List[FlashcardResponse], summary="Xem flashcard hoặc các từ đã note")
-def list_flashcards(
-    deck_id: Optional[int] = Query(None, gt=0),
-    noted_only: bool = Query(False),
+@router.get("/reminders", response_model=FlashcardRemindersResponse, summary="Lấy danh sách từ vựng cần ôn tập hôm nay và ngày mai")
+def get_flashcard_reminders(
     current_user: User = Depends(auth_service.get_current_user),
     db: Session = Depends(get_db)
 ):
-    return flashcard_service.get_flashcards(db, current_user.id, deck_id, noted_only)
+    return flashcard_service.get_flashcard_reminders(db, current_user.id)
+
+@router.get("/cards", response_model=List[FlashcardResponse], summary="Xem flashcard, từ đã note, hoặc từ cần ôn hôm nay")
+def list_flashcards(
+    deck_id: Optional[int] = Query(None, gt=0),
+    noted_only: bool = Query(False),
+    due_only: bool = Query(False),
+    current_user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db)
+):
+    return flashcard_service.get_flashcards(db, current_user.id, deck_id, noted_only, due_only)
 
 
 @router.put("/cards/{card_id}/note", response_model=FlashcardNoteResponse, summary="Tick hoặc bỏ tick một từ")

@@ -64,6 +64,27 @@ class FlashcardNoteResponse(BaseModel):
 class FlashcardReviewRequest(BaseModel):
     is_remembered: bool  # True nếu người học nhớ được, False nếu quên
 
+class FlashcardReminderItem(BaseModel):
+    card_id: int
+    deck_id: int
+    deck_title: Optional[str] = None
+    word: str
+    ipa: Optional[str] = None
+    meaning: str
+    hint_example: Optional[str] = None
+    box_level: int = 1
+    review_count: int = 0
+    status: str = "LEARNING"
+    due_type: str  # "TODAY" | "TOMORROW"
+    due_date: str
+    next_review_at: Optional[datetime] = None
+
+class FlashcardRemindersResponse(BaseModel):
+    total_due: int
+    today_count: int
+    tomorrow_count: int
+    reminders: List[FlashcardReminderItem]
+
 class UserFlashcardProgressResponse(BaseModel):
     id: int
     user_id: int

@@ -17,8 +17,19 @@ class ChatStats(BaseModel):
     total_messages: int
     average_fluency: float
 
+class QuizStats(BaseModel):
+    total_attempts: int = 0
+    average_score: float = 0.0
+    passed_count: int = 0
+
+class FlashcardStats(BaseModel):
+    total_cards_learned: int = 0
+    mastered_count: int = 0
+    learning_count: int = 0
+    total_reviews: int = 0
+
 class RecentActivity(BaseModel):
-    type: str  # SPEAKING, WRITING, CHAT
+    type: str  # SPEAKING, WRITING, CHAT, QUIZ, FLASHCARD
     title: str
     score: Optional[float] = None
     created_at: Optional[datetime] = None
@@ -42,5 +53,8 @@ class UserProgressDashboardResponse(BaseModel):
     speaking: SpeakingStats
     writing: WritingStats
     chat: ChatStats
+    quiz: Optional[QuizStats] = None
+    flashcard: Optional[FlashcardStats] = None
+    total_sessions: int = 0
     recent_activities: List[RecentActivity] = []
 

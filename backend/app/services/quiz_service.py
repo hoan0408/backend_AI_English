@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from app.core.config import settings
+from app.core.llm_provider import call_llm_json
 from app.models.quiz import Quiz, QuizQuestion, QuizAnswer, UserQuizAttempt, UserQuizDetail
 from app.schemas.quiz import (
     QuizCreate,
@@ -295,14 +296,7 @@ def get_user_attempts(db: Session, user_id: int) -> List[QuizAttemptHistoryRespo
     return history
 
 def generate_quiz_with_ai(db: Session, req: QuizGenerateRequest) -> Quiz:
-    """Tự động sinh đề thi trắc nghiệm và câu hỏi theo chủ đề bằng AI Gemini"""
-    if not settings.GEMINI_API_KEY or not settings.GEMINI_API_KEY.strip():
-        raise ValueError("Chưa cấu hình GEMINI_API_KEY để sử dụng tính năng tạo đề thi tự động.")
-
-    import json
-    from google import genai
-    client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
-
+    """Tự động sinh đề thi trắc nghiệm và câu hỏi theo chủ đề bằng AI (Groq + Gemini Multi-Provider)"""
     num_q = max(1, min(10, req.num_questions))
     prompt = f"""You are an English language assessment and curriculum design expert.
 Generate an English quiz with {num_q} questions for the following topic or skill:
@@ -332,23 +326,15 @@ Return ONLY a valid JSON object matching this schema:
   ]
 }}"""
 
-    quiz_data = None
-    for model_name in ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]:
-
-        try:
-            res = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config={"response_mime_type": "application/json"}
-            )
-            if res and res.text:
-                quiz_data = json.loads(res.text)
-                break
-        except Exception:
-            continue
+    quiz_data = call_llm_json(
+        prompt=prompt,
+        system_instruction="You are an expert English quiz creator. Return strictly valid JSON.",
+        preferred_groq_models=["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+        timeout=15.0
+    )
 
     if not quiz_data:
-        raise ValueError("Không thể sinh đề thi từ AI Gemini vào lúc này. Vui lòng thử lại sau.")
+        raise ValueError("Không thể sinh đề thi từ AI vào lúc này do mạng hoặc quá tải. Vui lòng thử lại sau giây lát.")
 
     questions_in = []
     for idx, q in enumerate(quiz_data.get("questions", [])):

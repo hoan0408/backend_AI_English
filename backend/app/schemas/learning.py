@@ -18,7 +18,7 @@ class ResumePoint(BaseModel):
     topic_id: int = Field(gt=0)
     lesson_id: int = Field(gt=0)
     content_id: int | None = None
-    step: Literal["practice", "quiz", "summary"] = "practice"
+    step: Literal["practice", "quiz", "summary", "vocabulary"] = "practice"
 
 
 class LearningStatePayload(BaseModel):

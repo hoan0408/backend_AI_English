@@ -7,7 +7,7 @@ import app.models
 from app.core.database import Base
 from app.models.user import User
 from app.models.flashcard import FlashcardDeck, Flashcard, UserFlashcardProgress
-from app.services.flashcard_service import get_cards_to_review, review_card, toggle_card_reminder
+from app.services.flashcard_service import get_cards_to_review, review_card, toggle_card_reminder, get_flashcard_reminders, get_flashcards
 
 
 class FlashcardReviewQueryTests(unittest.TestCase):
@@ -72,10 +72,13 @@ class FlashcardReviewQueryTests(unittest.TestCase):
                 UserFlashcardProgress(user_id=1, flashcard_id=25, status='MASTERED', next_review_at=datetime.utcnow() - timedelta(days=1)),
             ])
         with self.session() as db:
-            ids = [card.id for card in get_cards_to_review(db, 1)]
+            cards = get_cards_to_review(db, 1)
+            ids = [card.id for card in cards]
             self.assertIn(24, ids)
             self.assertIn(25, ids)
-            self.assertTrue(all(card.status == 'LEARNING' for card in get_cards_to_review(db, 1)))
+            mastered_ids = [card.id for card in cards if card.status == 'MASTERED']
+            self.assertIn(24, mastered_ids)
+            self.assertIn(25, mastered_ids)
 
     def test_first_recall_starts_at_one_day_then_progresses_and_forgetting_resets(self):
         with self.session() as db:
@@ -83,7 +86,7 @@ class FlashcardReviewQueryTests(unittest.TestCase):
                 progress = review_card(db, 1, 96, True)
                 self.assertEqual(progress.box_level, box)
                 self.assertEqual(progress.next_review_at - progress.last_reviewed_at, timedelta(days=days))
-                self.assertEqual(progress.status, 'LEARNING')
+                self.assertEqual(progress.status, 'MASTERED' if box >= 5 else 'LEARNING')
             progress = review_card(db, 1, 96, False)
             self.assertEqual(progress.box_level, 1)
             self.assertEqual(progress.status, 'LEARNING')
@@ -103,6 +106,22 @@ class FlashcardReviewQueryTests(unittest.TestCase):
             self.assertEqual(progress.review_count, 8)
             self.assertGreaterEqual(progress.next_review_at, before + timedelta(days=1))
             self.assertLessEqual(progress.next_review_at, datetime.utcnow() + timedelta(days=1))
+
+    def test_flashcard_reminders_only_includes_today_and_tomorrow(self):
+        with self.session() as db:
+            now = datetime.utcnow()
+            # Thẻ 22 có next_review_at hôm qua (< today) -> due TODAY
+            # Thẻ 1 có next_review_at ngày mai (+ 1 day) -> due TOMORROW
+            # Thẻ 2 có next_review_at ngày mai (+ 1 day) -> due TOMORROW
+            # Thẻ 96 có next_review_at sau 30 ngày -> KHÔNG được xuất hiện
+            reminders_data = get_flashcard_reminders(db, 1)
+            self.assertGreaterEqual(reminders_data["today_count"], 1)
+            types = [r["due_type"] for r in reminders_data["reminders"]]
+            self.assertTrue(all(t in ("TODAY", "TOMORROW") for t in types))
+            # Test due_only in get_flashcards
+            due_cards = get_flashcards(db, 1, due_only=True)
+            self.assertTrue(len(due_cards) > 0)
+            self.assertIn(22, [c.id for c in due_cards])
 
 
 if __name__ == '__main__':

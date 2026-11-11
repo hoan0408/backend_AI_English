@@ -73,6 +73,11 @@ class UserQuizAttempt(Base):
     quiz = relationship("Quiz", back_populates="attempts")
     details = relationship("UserQuizDetail", back_populates="attempt", cascade="all, delete-orphan")
 
+    @property
+    def is_passed(self) -> bool:
+        threshold = self.quiz.pass_score if self.quiz and self.quiz.pass_score is not None else 70.0
+        return (self.score or 0.0) >= threshold
+
 class UserQuizDetail(Base):
     __tablename__ = "user_quiz_details"
 

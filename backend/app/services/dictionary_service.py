@@ -9,6 +9,7 @@ from typing import List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, case
 from app.core.config import settings
+from app.core.llm_provider import call_llm_json
 from app.models.dictionary import DictionaryWord, UserSearchHistory
 from app.schemas.dictionary import DictionaryWordCreate
 
@@ -334,16 +335,8 @@ def fetch_from_free_dict_api(word: str) -> Optional[dict]:
         return None
 
 def deep_gemini_lookup(db: Session, clean_word: str) -> Optional[DictionaryWord]:
-    """Dành cho Deep Search: gọi Gemini AI phân tích chuyên sâu (có timeout bảo vệ 10s)"""
-    if not settings.GEMINI_API_KEY or not settings.GEMINI_API_KEY.strip():
-        return None
-
-    try:
-        from google import genai
-        client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
-
-        def _call_gemini_full():
-            prompt = f"""Provide a comprehensive English dictionary entry for the English word or phrase: "{clean_word}".
+    """Dành cho Deep Search: gọi Groq AI (ưu tiên) hoặc Gemini AI phân tích chuyên sâu"""
+    prompt = f"""Provide a comprehensive English dictionary entry for the English word or phrase: "{clean_word}".
 Return ONLY a valid JSON object matching this schema:
 {{
   "word": "{clean_word}",
@@ -356,20 +349,15 @@ Return ONLY a valid JSON object matching this schema:
   "level": "<A1|A2|B1|B2|C1|C2>"
 }}"""
 
-            res = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=prompt,
-                config={"response_mime_type": "application/json"}
-            )
-            if res and res.text:
-                return json.loads(res.text)
-            return None
+    data = call_llm_json(
+        prompt=prompt,
+        system_instruction="You are a professional lexicographer. Return strictly valid JSON.",
+        preferred_groq_models=["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+        timeout=10.0
+    )
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(_call_gemini_full)
-            data = future.result(timeout=10.0)
-
-        if data:
+    if data:
+        try:
             word_in = DictionaryWordCreate(
                 word=data.get("word", clean_word),
                 ipa=data.get("ipa"),
@@ -381,8 +369,10 @@ Return ONLY a valid JSON object matching this schema:
                 level=data.get("level", "B1")
             )
             return create_word(db, word_in)
-    except Exception as e:
-        print(f"[Warning] Deep Gemini Dictionary Lookup failed or timed out: {e}")
+        except Exception as e:
+            print(f"[Warning] Failed to save deep word lookup: {e}")
+            return None
+    return None
     return None
 
 def ai_lookup_and_create_word(db: Session, word: str) -> Optional[DictionaryWord]:

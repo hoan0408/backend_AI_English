@@ -11,19 +11,45 @@ from app.models.user import User
 FLASHCARD_NOTES_KEY = "_noted_flashcard_ids"
 
 
-def get_flashcards(db: Session, user_id: int, deck_id: Optional[int] = None, noted_only: bool = False) -> List[Flashcard]:
+def get_flashcards(
+    db: Session,
+    user_id: int,
+    deck_id: Optional[int] = None,
+    noted_only: bool = False,
+    due_only: bool = False
+) -> List[Flashcard]:
+    now = datetime.utcnow()
     workspace = db.get(LearningState, user_id)
     noted_ids = set((workspace.state or {}).get(FLASHCARD_NOTES_KEY, [])) if workspace else set()
-    query = db.query(Flashcard).join(FlashcardDeck).filter(
+    query = db.query(Flashcard, UserFlashcardProgress).join(FlashcardDeck).outerjoin(
+        UserFlashcardProgress,
+        and_(UserFlashcardProgress.flashcard_id == Flashcard.id,
+             UserFlashcardProgress.user_id == user_id)
+    ).filter(
         or_(FlashcardDeck.is_public == True, FlashcardDeck.user_id == user_id)
     )
     if deck_id is not None:
         query = query.filter(Flashcard.deck_id == deck_id)
     if noted_only:
         query = query.filter(Flashcard.id.in_(noted_ids))
-    cards = query.order_by(Flashcard.id.asc()).all()
-    for card in cards:
-        card.is_noted = card.id in noted_ids
+    if due_only:
+        query = query.filter(
+            or_(
+                UserFlashcardProgress.id.is_(None),
+                UserFlashcardProgress.next_review_at.is_(None),
+                UserFlashcardProgress.next_review_at <= now
+            )
+        )
+    results = query.order_by(Flashcard.id.asc()).all()
+    cards = []
+    for card, progress in results:
+        setattr(card, "is_noted", card.id in noted_ids)
+        setattr(card, "status", progress.status if progress and progress.status else "LEARNING")
+        setattr(card, "box_level", progress.box_level if progress else 1)
+        setattr(card, "next_review_at", progress.next_review_at if progress else None)
+        setattr(card, "last_reviewed_at", progress.last_reviewed_at if progress else None)
+        setattr(card, "has_reminder", bool(progress and progress.next_review_at))
+        cards.append(card)
     return cards
 
 
@@ -162,8 +188,7 @@ def get_cards_to_review(db: Session, user_id: int, deck_id: Optional[int] = None
     results = query.order_by(Flashcard.id.asc()).all()
     cards_out = []
     for card, progress in results:
-        # Legacy MASTERED records follow the same review schedule as every other card.
-        setattr(card, "status", "LEARNING")
+        setattr(card, "status", progress.status if progress and progress.status else "LEARNING")
         setattr(card, "box_level", progress.box_level if progress else 1)
         setattr(card, "next_review_at", progress.next_review_at if progress else None)
         setattr(card, "last_reviewed_at", progress.last_reviewed_at if progress else None)
@@ -194,12 +219,13 @@ def review_card(db: Session, user_id: int, flashcard_id: int, is_remembered: boo
 
     if is_remembered:
         # Nếu nhớ: tăng cấp hộp (tối đa cấp 5)
+        # Lần đầu nhớ: Box 1 (chu kỳ 1 ngày). Lần thứ 2 trở đi: tăng cấp box_level + 1 (tối đa 5)
         progress.box_level = 1 if is_first_review else min(progress.box_level + 1, 5)
+        progress.status = FlashcardStatusEnum.MASTERED if progress.box_level >= 5 else FlashcardStatusEnum.LEARNING
     else:
         # Nếu quên: reset về hộp 1 để học lại
         progress.box_level = 1
-
-    progress.status = FlashcardStatusEnum.LEARNING
+        progress.status = FlashcardStatusEnum.LEARNING
 
     # Tính thời điểm ôn tập tiếp theo
     interval = BOX_INTERVALS.get(progress.box_level, timedelta(days=1))
@@ -240,3 +266,74 @@ def toggle_card_reminder(db: Session, user_id: int, flashcard_id: int, enable: O
     db.commit()
     db.refresh(progress)
     return progress
+
+def get_flashcard_reminders(db: Session, user_id: int) -> dict:
+    """
+    Lấy danh sách nhắc nhở ôn tập thông minh theo giờ VN (UTC+7).
+    Chỉ hiển thị các từ đến hạn ôn tập hôm nay (hoặc quá hạn) và từ sắp đến hạn vào ngày mai (trước 1 ngày).
+    """
+    now_utc = datetime.utcnow()
+    # Giờ Việt Nam UTC+7
+    now_vn = now_utc + timedelta(hours=7)
+    today_vn = now_vn.date()
+    tomorrow_vn = today_vn + timedelta(days=1)
+
+    query = db.query(Flashcard, UserFlashcardProgress, FlashcardDeck).join(
+        FlashcardDeck, Flashcard.deck_id == FlashcardDeck.id
+    ).outerjoin(
+        UserFlashcardProgress,
+        and_(
+            UserFlashcardProgress.flashcard_id == Flashcard.id,
+            UserFlashcardProgress.user_id == user_id
+        )
+    ).filter(
+        or_(FlashcardDeck.is_public == True, FlashcardDeck.user_id == user_id)
+    )
+
+    results = query.order_by(Flashcard.id.asc()).all()
+    reminders = []
+    today_count = 0
+    tomorrow_count = 0
+
+    for card, progress, deck in results:
+        # Chỉ thông báo các từ có lịch hẹn ôn tập Spaced Repetition (next_review_at)
+        if not progress or not progress.next_review_at:
+            continue
+
+        rev_dt = progress.next_review_at
+        rev_vn_date = (rev_dt + timedelta(hours=7)).date()
+
+        if rev_vn_date <= today_vn:
+            due_type = "TODAY"
+            today_count += 1
+        elif rev_vn_date == tomorrow_vn:
+            due_type = "TOMORROW"
+            tomorrow_count += 1
+        else:
+            continue  # Bỏ qua các ngày xa hơn
+
+        reminders.append({
+            "card_id": card.id,
+            "deck_id": card.deck_id,
+            "deck_title": deck.title if deck else None,
+            "word": card.word,
+            "ipa": card.ipa,
+            "meaning": card.meaning,
+            "hint_example": card.hint_example,
+            "box_level": progress.box_level or 1,
+            "review_count": progress.review_count or 0,
+            "status": progress.status or "LEARNING",
+            "due_type": due_type,
+            "due_date": rev_vn_date.isoformat(),
+            "next_review_at": progress.next_review_at
+        })
+
+    # Sắp xếp: TODAY lên trước, sau đó tới TOMORROW
+    reminders.sort(key=lambda r: (0 if r["due_type"] == "TODAY" else 1, r["due_date"], r["card_id"]))
+
+    return {
+        "total_due": today_count + tomorrow_count,
+        "today_count": today_count,
+        "tomorrow_count": tomorrow_count,
+        "reminders": reminders
+    }

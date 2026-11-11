@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import null
 from pydantic import ValidationError
 from app.core.config import settings
+from app.core.llm_provider import call_llm_json
 from app.models.writing import WritingResult
 from app.models.curriculum import Lesson, LessonContent
 from app.schemas.writing import WritingErrorDetail, WritingResultResponse, WritingEvaluationData
@@ -154,50 +155,15 @@ def evaluate_writing_with_rules(text: str) -> Dict[str, Any]:
     }
 
 def evaluate_writing_with_llm(text: str, prompt: Optional[str] = None, task_type: str = 'free') -> Optional[Dict[str, Any]]:
-    """Gọi Gemini API hoặc OpenAI API để chấm bài viết và phân tích ngữ pháp"""
+    """Gọi Groq AI (ưu tiên số 1 - chống nghẽn 15 RPM) hoặc Gemini/OpenAI API để chấm bài viết và phân tích ngữ pháp"""
     task_prompt = prompt
-    # 1. Sử dụng Google Gemini nếu có GEMINI_API_KEY
-    if settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip():
-        try:
-            from google import genai
-            client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
-
-            prompt = build_writing_prompt(text, task_prompt, task_type)
-            response = None
-            for model_name in ["gemini-3.5-flash-lite"]:
-
-                try:
-                    response = client.models.generate_content(
-                        model=model_name,
-                        contents=prompt,
-                        config={"response_mime_type": "application/json"}
-                    )
-                    if response and response.text:
-                        return json.loads(response.text)
-                except Exception as m_err:
-                    continue
-        except Exception as e:
-            print(f"[Warning] Gemini Writing API failed, checking OpenAI: {e}")
-
-    # 2. Sử dụng OpenAI nếu có OPENAI_API_KEY
-    if settings.OPENAI_API_KEY and settings.OPENAI_API_KEY.strip():
-        try:
-            from openai import OpenAI
-            client = OpenAI(api_key=settings.OPENAI_API_KEY)
-            
-            prompt = build_writing_prompt(text, task_prompt, task_type)
-            response = client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[{"role": "user", "content": prompt}],
-                response_format={"type": "json_object"},
-                temperature=0.3
-            )
-            content = response.choices[0].message.content
-            return json.loads(content)
-        except Exception as e:
-            print(f"[Warning] OpenAI Writing API failed, falling back to rule engine: {e}")
-
-    return None
+    full_prompt = build_writing_prompt(text, task_prompt, task_type)
+    return call_llm_json(
+        prompt=full_prompt,
+        system_instruction="You are an English writing evaluator. Output strictly valid JSON without formatting markup.",
+        preferred_groq_models=["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+        timeout=15.0
+    )
 
 def analyze_and_save_writing(
     db: Session,
